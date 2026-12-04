@@ -1,0 +1,55 @@
+name: Build local Bot API
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - .github/workflows/build-bot-api.yml
+      - deploy/local-bot-api-long-upload.patch
+
+permissions:
+  contents: write
+
+env:
+  BOT_API_REVISION: 5df614c91dab8662cfbb24a501ec89949fdcfebb
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential cmake gperf libssl-dev zlib1g-dev
+
+      - name: Fetch pinned sources
+        run: |
+          git init src
+          git -C src remote add origin https://github.com/tdlib/telegram-bot-api.git
+          git -C src fetch --depth 1 origin "$BOT_API_REVISION"
+          git -C src checkout --detach FETCH_HEAD
+          git -C src submodule update --init --recursive --depth 1
+          git -C src apply "$GITHUB_WORKSPACE/deploy/local-bot-api-long-upload.patch"
+
+      - name: Configure
+        run: cmake -S src -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$PWD/install"
+
+      - name: Build
+        run: cmake --build build --target install -j 3
+
+      - name: Package
+        run: |
+          tar -C install -czf telegram-bot-api-linux-x86_64.tar.gz .
+          sha256sum telegram-bot-api-linux-x86_64.tar.gz > telegram-bot-api-linux-x86_64.tar.gz.sha256
+
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: bot-api-5df614c
+          name: Local Telegram Bot API (pinned 5df614c)
+          body: Prebuilt patched telegram-bot-api for the mewvia installer (2 GB uploads).
+          files: |
+            telegram-bot-api-linux-x86_64.tar.gz
+            telegram-bot-api-linux-x86_64.tar.gz.sha256
