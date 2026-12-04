@@ -43,3 +43,47 @@ def test_ssh_setup_cancel_or_forward_credentials_only_via_stdin(tmp_path, procee
     else:
         assert "Cancelled" in result.stdout
         assert not (tmp_path / "received").exists()
+
+
+def test_default_setup_asks_only_for_token_and_owner():
+    env = os.environ | {"FILE_LINK_BASE_URL": "http://203.0.113.9:2526"}
+    result = subprocess.run(
+        ["bash", "-euc", r'''
+            source deploy/configure.sh
+            choose_setup_mode
+            configure_default
+            printf '%s|%s|%s|%s|%s|%s|%s|%s\n' "$SETUP_MODE" "$ADMIN_IDS" \
+                "$API_MODE" "$TELEGRAM_API_ID" "$MIRROR_ENABLED" \
+                "$MIRROR_BIND" "$FILE_LINK_BASE_URL" "$ALLOWED_USER_IDS"
+        '''], input="1\n123456:abcdefghijklmnopqrstuvwxyzABCDE\n53197311\n",
+        cwd=ROOT, env=env, capture_output=True, text=True, check=True,
+    )
+    assert result.stdout.strip().splitlines()[-1] == (
+        "default|53197311|install|2040|yes|0.0.0.0|http://203.0.113.9:2526|"
+    )
+    assert "Default mode" in result.stdout
+
+
+def test_default_setup_reuses_an_existing_local_api():
+    env = os.environ | {
+        "FILE_LINK_BASE_URL": "http://203.0.113.9:2526",
+        "EXISTING_LOCAL_API_URL": "http://127.0.0.9:8081",
+    }
+    result = subprocess.run(
+        ["bash", "-euc", r'''
+            source deploy/configure.sh
+            choose_setup_mode
+            configure_default
+            printf '%s|%s\n' "$API_MODE" "$TELEGRAM_API_URL"
+        '''], input="1\n123456:abcdefghijklmnopqrstuvwxyzABCDE\n\n",
+        cwd=ROOT, env=env, capture_output=True, text=True, check=True,
+    )
+    assert result.stdout.strip().splitlines()[-1] == "existing|http://127.0.0.9:8081"
+
+
+def test_advanced_mode_selection_is_kept():
+    result = subprocess.run(
+        ["bash", "-euc", "source deploy/configure.sh; choose_setup_mode; printf '%s\\n' \"$SETUP_MODE\""],
+        input="2\n", cwd=ROOT, capture_output=True, text=True, check=True,
+    )
+    assert result.stdout.strip().splitlines()[-1] == "advanced"

@@ -77,6 +77,49 @@ secret() {
     done
 }
 
+choose_setup_mode() {
+    printf '\n%s\n' 'Installation mode'
+    printf '  [1]  Default (fast): local Bot API, 2 GB, file mirror on\n'
+    printf '  [2]  Advanced: answer every setting yourself\n\n'
+    ask SETUP_MODE 'Select a mode [1]' 1 '^[12]$'
+    if [[ $SETUP_MODE == 1 ]]; then SETUP_MODE=default; else SETUP_MODE=advanced; fi
+}
+
+configure_default() {
+    secret BOT_TOKEN 'BotFather bot token (hidden)' '^[0-9]+:[A-Za-z0-9_-]{20,}$'
+    ask BOT_API_OWNER_ID 'Owner Telegram numeric ID (blank disables owner panel)' '' '^([1-9][0-9]{0,15})?$'
+    ADMIN_IDS=$BOT_API_OWNER_ID
+    ALLOWED_USER_IDS=
+    ALLOW_GROUPS=false
+    DAILY_QUOTA=0
+    LEECH_BLOCKED_IPS=
+    TELEGRAM_API_URL=
+    if [[ -n ${EXISTING_LOCAL_API_URL:-} ]]; then
+        API_MODE=existing
+        TELEGRAM_API_URL=$EXISTING_LOCAL_API_URL
+    else
+        API_MODE=install
+        TELEGRAM_API_URL=http://127.0.0.2:8081
+        TELEGRAM_API_ID=2040
+        TELEGRAM_API_HASH=b18441a1ff607e10a989891a5462e627
+        echo 'If the token is still polled elsewhere, stop that bot and log out from the cloud Bot API first.'
+    fi
+    MIRROR_ENABLED=yes
+    MIRROR_BIND=0.0.0.0
+    MIRROR_PORT=2526
+    if [[ -z ${FILE_LINK_BASE_URL:-} ]]; then
+        local ip
+        ip=$(curl -4 -fsS --max-time 8 https://api.ipify.org || true)
+        if [[ $ip =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]]; then
+            FILE_LINK_BASE_URL="http://$ip:$MIRROR_PORT"
+        else
+            MIRROR_ENABLED=no
+            echo 'Could not detect the public IPv4 address; the file mirror stays disabled.' >&2
+        fi
+    fi
+    echo 'Default mode: local Bot API, 2 GB private files, mirror on, all users allowed.'
+}
+
 configure() {
     local mode=$1
     secret BOT_TOKEN 'BotFather bot token (hidden)' '^[0-9]+:[A-Za-z0-9_-]{20,}$'

@@ -29,8 +29,13 @@ if systemctl cat telegram-bot-api.service >/dev/null 2>&1; then
     LOCAL_API_CREDENTIALS=
     EXISTING_LOCAL_API_URL=http://127.0.0.2:8081
 fi
-configure native
-configure_mirror
+choose_setup_mode
+if [[ $SETUP_MODE == default ]]; then
+    configure_default
+else
+    configure native
+    configure_mirror
+fi
 if [[ $MIRROR_ENABLED == yes ]] && { systemctl cat mewvia-file-links.service >/dev/null 2>&1 ||
     [[ -e /etc/systemd/system/mewvia-file-links.service.d ]]; }; then
     echo 'An existing mirror service was detected; refusing to overwrite it.' >&2
