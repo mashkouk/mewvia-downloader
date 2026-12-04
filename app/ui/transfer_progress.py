@@ -10,6 +10,7 @@ from aiogram.exceptions import TelegramAPIError, TelegramRetryAfter
 from aiogram.types import Message
 
 from app.core.units import fa_digits, human_bytes, human_duration
+from app.ui import status_board
 from app.ui.progress import render_activity_bar, render_progress_bar
 from app.ui.rich import edit_rich, text_blocks
 
@@ -45,44 +46,47 @@ class TransferProgress:
         self.reply_markup = reply_markup
         self.name = name
         self._counts: tuple[int, int | None] = (0, None)
+        self._key = f"transfer-{id(self)}"
         self.started = asyncio.get_running_loop().time()
 
     def update(self, done: int, total: int | None) -> None:
         self._counts = (done, total)
+        status_board.update(self._key, done, total)
 
     def render(self, elapsed: float) -> str:
-        lines = [f"<b>{self.title}</b>"]
+        head = [f"<b>{self.title}</b>"]
         if self.name:
-            lines.append(f"📄 <code>{escape(self.name)}</code>")
+            head.append(f"📄 <code>{escape(self.name)}</code>")
         done, total = self._counts
+        body: list[tuple[str, str]] = []
+        if self.upload and total is not None and done >= total:
+            body = [
+                ("┃", f"<code>{render_activity_bar(int(elapsed // 3))}</code>"),
+                ("┠", "مرحله ۲ از ۲ · در انتظار تأیید تلگرام"),
+                ("┠", f"حجم: <code>{human_bytes(total)}</code> | زمان: <code>{fa_digits(human_duration(elapsed))}</code>"),
+                ("┖", "ℹ️ تلگرام در حال پردازش است؛ برای فایل‌های بزرگ چند دقیقه طول می‌کشد."),
+            ]
+            return "\n".join(head + [f"{gutter} {line}" for gutter, line in body])
         if self.upload:
-            if total is not None and done >= total:
-                return "\n".join([
-                    *lines,
-                    "مرحله ۲ از ۲ · در انتظار تأیید تلگرام",
-                    f"<code>{render_activity_bar(int(elapsed // 3))}</code>",
-                    f"📦 حجم فایل: <code>{human_bytes(total)}</code>",
-                    f"⏱ زمان این تلاش: <code>{fa_digits(human_duration(elapsed))}</code>",
-                    "ℹ️ فایل به سرور تلگرام تحویل شد و در حال پردازش است؛ برای فایل‌های بزرگ چند دقیقه طول می‌کشد.",
-                ])
-            lines.append("مرحله ۱ از ۲ · انتقال فایل به Bot API")
-        size = human_bytes(done)
+            body.append(("┠", "مرحله ۱ از ۲ · انتقال فایل به Bot API"))
         if total:
-            size += f" / {human_bytes(total)}"
-            lines.append(f"<code>{render_progress_bar(done * 100 // total)}</code>")
-            lines.append(f"📦 حجم: <code>{size}</code>")
+            body.append(("┃", f"<code>{render_progress_bar(done * 100 // total)}</code>"))
+            body.append(("┠", f"حجم: <code>{human_bytes(done)} از {human_bytes(total)}</code>"))
         else:
-            lines.append(f"<code>{render_activity_bar(int(elapsed // 3))}</code>")
-            lines.append(f"📦 حجم: <code>{size}</code>")
-            lines.append("حجم کل: نامشخص")
+            body.append(("┃", f"<code>{render_activity_bar(int(elapsed // 3))}</code>"))
+            body.append(("┠", f"حجم: <code>{human_bytes(done)}</code>"))
+            body.append(("┠", "حجم کل: نامشخص"))
+        timing = f"زمان: <code>{fa_digits(human_duration(elapsed))}</code>"
         if done and elapsed >= 2:
             speed = done / elapsed
-            rate = f"⚡ میانگین: <code>{human_bytes(speed)}/s</code>"
+            body.append(("┠", f"سرعت: <code>{human_bytes(speed)}/s</code> | {timing}"))
             if total and done < total:
-                eta = human_duration((total - done) / speed)
-                rate += f" · باقی‌مانده <code>{fa_digits(eta)}</code>"
-            lines.append(rate)
-        return "\n".join(lines)
+                eta = fa_digits(human_duration((total - done) / speed))
+                body.append(("┠", f"باقی‌مانده: <code>{eta}</code>"))
+        else:
+            body.append(("┠", timing))
+        body[-1] = ("┖", body[-1][1])
+        return "\n".join(head + [f"{gutter} {line}" for gutter, line in body])
 
     async def _run(self) -> None:
         last = None
@@ -111,10 +115,15 @@ class TransferProgress:
                 pass
 
     async def __aenter__(self) -> 'TransferProgress':
+        status_board.add(status_board.Task(
+            key=self._key, name=self.name or self.title, title=self.title, upload=self.upload,
+        ))
+        status_board.update(self._key, *self._counts)
         self._task = asyncio.create_task(self._run())
         return self
 
     async def __aexit__(self, *_exc: object) -> None:
+        status_board.remove(self._key)
         self._task.cancel()
         result, = await asyncio.gather(self._task, return_exceptions=True)
         if isinstance(result, BaseException) and not isinstance(result, asyncio.CancelledError):

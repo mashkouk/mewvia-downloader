@@ -31,18 +31,26 @@ if TYPE_CHECKING:
 log = get_logger(__name__)
 
 
-def render_progress_bar(percent: int, length: int = 10) -> str:
-    """Format visual progress bar: e.g. [▰▰▰▰▱▱▱▱▱▱] ۳۵٪."""
+_PARTIAL_BLOCKS = ("", "▤", "▥", "▦", "▧", "▨", "▩")
+
+
+def render_progress_bar(percent: int, length: int = 12) -> str:
+    """Format a 12-cell bar with half-step blocks, e.g. [■■■■■▦□□□□□□] ۴۵٪."""
     p = max(0, min(100, int(percent)))
-    filled = round(length * p / 100)
-    bar = "▰" * filled + "▱" * (length - filled)
-    return f"{bar}  {fa_digits(str(p))}٪"
+    cells = length * p / 100
+    full = int(cells)
+    part = cells - full
+    bar = "■" * full
+    if full < length and part > 0:
+        bar += _PARTIAL_BLOCKS[min(6, max(1, round(part * 7)))]
+    bar += "□" * (length - len(bar))
+    return f"[{bar}]  {fa_digits(str(p))}٪"
 
 
 def render_activity_bar(step: int = 0) -> str:
     """A moving marker, with no implication of a completion percentage."""
-    offset = step % 9
-    return "▱" * offset + "▰▰" + "▱" * (8 - offset)
+    offset = step % 10
+    return "▱" * offset + "▰▰" + "▱" * (10 - offset)
 
 
 def format_progress_caption(

@@ -139,7 +139,7 @@ async def test_media_hook_updates_progress_from_download_thread(monkeypatch):
 
     await watch_download(SimpleNamespace(edit_text=AsyncMock()), lambda: asyncio.to_thread(run_hook))
     assert "۵۰٪" in trackers[0]
-    assert "1.0 KB / 2.0 KB" in trackers[0]
+    assert "1.0 KB از 2.0 KB" in trackers[0]
 
 
 @pytest.mark.asyncio

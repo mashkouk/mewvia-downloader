@@ -66,7 +66,8 @@ async def main() -> None:
         ]
         await bot.set_my_commands(commands)
         await bot.set_my_commands(
-            [*commands, BotCommand(command="dme", description="ارسال فایل از لینک مستقیم")],
+            [*commands, BotCommand(command="dme", description="ارسال فایل از لینک مستقیم"),
+             BotCommand(command="status", description="وضعیت ربات")],
             scope=BotCommandScopeAllPrivateChats(),
         )
         log.info("standalone_downloader_start", username=settings.bot_username)

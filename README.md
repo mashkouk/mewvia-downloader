@@ -54,6 +54,7 @@ sudo bash install.sh
 | `/lyrics <artist> \| <song>` | متن آهنگ |
 | `/shazam` | تشخیص آهنگ (ریپلای) |
 | `/access` | آمار و دسترسی (مالک) |
+| `/status` | تسک‌های فعال و آمار سرور (ادمین) |
 | `/botapi` | تنظیم Bot API (مالک) |
 | `/cookies` | کوکی اینستاگرام (ادمین) |
 

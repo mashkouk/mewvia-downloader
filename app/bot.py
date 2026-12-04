@@ -187,6 +187,7 @@ def create_dispatcher(
     from app.features.music_search.router import router as music_router
     from app.features.owner_access import router as owner_access_router
     from app.features.shazam.router import router as shazam_router
+    from app.features.status import router as status_router
     from app.middlewares.group_guard import GroupPanelGuardMiddleware
 
     storage = RedisStorage.from_url(settings.redis_url, state_ttl=86400, data_ttl=86400) if settings.redis_url else MemoryStorage()
@@ -198,6 +199,6 @@ def create_dispatcher(
     # Specific commands and FSM inputs take precedence over URL auto-detection.
     dispatcher.include_routers(
         _home_router(), bot_api_settings_router, owner_access_router, direct_transfer_router, cookies_router, music_router,
-        shazam_router, music_buttons_router, downloader_router, file_links_router,
+        shazam_router, music_buttons_router, status_router, downloader_router, file_links_router,
     )
     return dispatcher
