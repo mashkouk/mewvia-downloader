@@ -3,6 +3,7 @@
 import asyncio
 from collections.abc import Awaitable, Callable
 from contextvars import ContextVar
+from html import escape
 from typing import TypeVar
 
 from aiogram.exceptions import TelegramAPIError, TelegramRetryAfter
@@ -35,12 +36,14 @@ async def watch_download(message, operation: Callable[[], Awaitable[T]], title: 
 
 class TransferProgress:
     def __init__(self, message: Message, title: str, *, upload: bool = False,
-                 sample: Callable[[], int] | None = None, reply_markup=None) -> None:
+                 sample: Callable[[], int] | None = None, reply_markup=None,
+                 name: str | None = None) -> None:
         self.message = message
         self.title = title
         self.upload = upload
         self.sample = sample
         self.reply_markup = reply_markup
+        self.name = name
         self._counts: tuple[int, int | None] = (0, None)
         self.started = asyncio.get_running_loop().time()
 
@@ -49,6 +52,8 @@ class TransferProgress:
 
     def render(self, elapsed: float) -> str:
         lines = [f"<b>{self.title}</b>"]
+        if self.name:
+            lines.append(f"📄 <code>{escape(self.name)}</code>")
         done, total = self._counts
         if self.upload:
             if total is not None and done >= total:
@@ -56,25 +61,26 @@ class TransferProgress:
                     *lines,
                     "مرحله ۲ از ۲ · در انتظار تأیید تلگرام",
                     f"<code>{render_activity_bar(int(elapsed // 3))}</code>",
-                    f"حجم فایل: <code>{human_bytes(total)}</code>",
-                    f"زمان سپری‌شدهٔ این تلاش: <code>{fa_digits(human_duration(elapsed))}</code>",
+                    f"📦 حجم فایل: <code>{human_bytes(total)}</code>",
+                    f"⏱ زمان این تلاش: <code>{fa_digits(human_duration(elapsed))}</code>",
+                    "ℹ️ فایل به سرور تلگرام تحویل شد و در حال پردازش است؛ برای فایل‌های بزرگ چند دقیقه طول می‌کشد.",
                 ])
             lines.append("مرحله ۱ از ۲ · انتقال فایل به Bot API")
         size = human_bytes(done)
         if total:
             size += f" / {human_bytes(total)}"
             lines.append(f"<code>{render_progress_bar(done * 100 // total)}</code>")
+            lines.append(f"📦 حجم: <code>{size}</code>")
         else:
             lines.append(f"<code>{render_activity_bar(int(elapsed // 3))}</code>")
-        lines.append(f"<code>{size}</code>")
-        if total is None:
+            lines.append(f"📦 حجم: <code>{size}</code>")
             lines.append("حجم کل: نامشخص")
         if done and elapsed >= 2:
             speed = done / elapsed
-            rate = f"میانگین: <code>{human_bytes(speed)}/s</code>"
+            rate = f"⚡ میانگین: <code>{human_bytes(speed)}/s</code>"
             if total and done < total:
                 eta = human_duration((total - done) / speed)
-                rate += f" · حدود <code>{fa_digits(eta)}</code> مانده"
+                rate += f" · باقی‌مانده <code>{fa_digits(eta)}</code>"
             lines.append(rate)
         return "\n".join(lines)
 

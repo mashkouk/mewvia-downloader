@@ -165,10 +165,10 @@ async def _send_with_retries(
     markup: InlineKeyboardMarkup,
 ) -> str | None:
     for attempt in range(1, UPLOAD_ATTEMPTS + 1):
-        title = f"⬆️ ارسال فایل · تلاش {fa_digits(str(attempt))} از ۳"
+        title = "⬆️ ارسال فایل" if attempt == 1 else f"⬆️ ارسال فایل · تلاش {fa_digits(str(attempt))} از ۳"
         delay = 2 ** attempt
         try:
-            progress = TransferProgress(status, title, upload=True, reply_markup=markup)
+            progress = TransferProgress(status, title, upload=True, reply_markup=markup, name=filename)
             progress.update(0, size)
             await _note(status, progress.render(0), markup=markup)
             async with progress:
