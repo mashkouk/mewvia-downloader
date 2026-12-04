@@ -21,12 +21,12 @@ management_menu() {
 ask_api_credentials() {
     local id_var=$1 hash_var=$2 entered_id
     while true; do
-        ask entered_id 'API ID from my.telegram.org' '' '^[1-9][0-9]{0,9}$'
+        ask entered_id 'API ID from my.telegram.org [2040]' 2040 '^[1-9][0-9]{0,9}$'
         if (( entered_id <= 2147483647 )); then break; fi
         echo 'API ID must be at most 2147483647.' >&2
     done
     printf -v "$id_var" '%s' "$entered_id"
-    secret "$hash_var" 'API hash (hidden)' '^[0-9A-Fa-f]{32}$'
+    secret "$hash_var" 'API hash (hidden) [default]' '^[0-9A-Fa-f]{32}$' 'b18441a1ff607e10a989891a5462e627'
 }
 
 confirm_uninstall() {
@@ -64,10 +64,11 @@ ask() {
 }
 
 secret() {
-    local variable=$1 label=$2 pattern=$3 value
+    local variable=$1 label=$2 pattern=$3 default=${4:-} value
     while true; do
         read -rs -p "$label: " value || exit 1
         echo >&2
+        value=${value:-$default}
         if [[ $value =~ $pattern ]]; then
             printf -v "$variable" '%s' "$value"
             return
@@ -87,7 +88,7 @@ configure() {
     ask LEECH_BLOCKED_IPS 'Host public IPs to block in direct downloads, comma-separated (optional)' '' '^[0-9A-Fa-f:.,]*$'
     local choices='cloud|existing' default_mode=cloud
     if [[ $mode == native ]]; then
-        choices='cloud|existing|install'
+        choices='cloud|existing|install' default_mode=install
         if [[ -n ${LOCAL_API_CREDENTIALS:-} ]]; then default_mode=install; fi
         if [[ -n ${EXISTING_LOCAL_API_URL:-} ]]; then default_mode=existing; fi
     fi
