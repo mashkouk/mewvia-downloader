@@ -22,6 +22,8 @@ install_prebuilt_local_api() (
     (cd "$tmp" && sha256sum --check "$BOT_API_ASSET.sha256")
     install -d -m 0755 /opt/mewvia-telegram-bot-api
     tar -xzf "$tmp/$BOT_API_ASSET" -C /opt/mewvia-telegram-bot-api --no-same-owner --no-same-permissions
+    chmod -R a+rX /opt/mewvia-telegram-bot-api
+    chmod 0755 /opt/mewvia-telegram-bot-api/bin/telegram-bot-api
     [[ -x /opt/mewvia-telegram-bot-api/bin/telegram-bot-api ]]
     ensure_bot_api_user
     echo 'Installed prebuilt Telegram Bot API.'
