@@ -46,7 +46,7 @@ class Settings(BaseSettings):
     file_link_base_url: str = ""
     file_link_dir: Path = Path("/var/spool/mewvia-file-links")
     max_private_mb: int = Field(default=0, ge=0, le=2000)
-    max_group_mb: int = Field(default=0, ge=0, le=52)
+    max_group_mb: int = Field(default=0, ge=0, le=2000)
     max_mirror_mb: int = Field(default=0, ge=0, le=2000)
     premium_emoji_enabled: bool = False
 

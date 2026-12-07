@@ -91,7 +91,7 @@ manage_native() {
         9)
             local private_mb group_mb mirror_mb
             ask_size_limit private_mb 'Private upload limit' 2000
-            ask_size_limit group_mb 'Group upload limit' 52
+            ask_size_limit group_mb 'Group upload limit' 2000
             ask_size_limit mirror_mb 'Mirror limit' 2000
             run_runtime_settings "$home" limits "$private_mb" "$group_mb" "$mirror_mb"
             systemctl try-restart "$unit"

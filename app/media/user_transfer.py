@@ -136,7 +136,7 @@ def check_transfer_size(size: int) -> None:
 
 def upload_limit(settings, chat_id: int) -> int:
     if chat_id < 0:
-        group_limit = settings.max_group_mb * 1_000_000 if settings.max_group_mb else SMALL_FILE_LIMIT
+        group_limit = settings.max_group_mb * 1_000_000 if settings.max_group_mb else settings.api_upload_limit
         return min(settings.api_upload_limit, group_limit)
     return settings.upload_limit
 

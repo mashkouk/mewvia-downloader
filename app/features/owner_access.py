@@ -76,7 +76,7 @@ async def show_settings(query: CallbackQuery, settings: Settings, state: FSMCont
 
 
 def _preset_caps(key: str, settings: Settings) -> tuple[int, ...]:
-    if key == "group" or (key == "private" and not settings.uses_local_api):
+    if key != "mirror" and not settings.uses_local_api:
         return (10, 20, 30, 40, 50)
     return (50, 100, 250, 500, 1000, 2000)
 
@@ -176,7 +176,7 @@ async def change_settings(message: Message, command: CommandObject, settings: Se
         else:
             save_runtime_settings(settings, file_link_base_url=args)
     except ValueError:
-        error = ("سقف‌ها باید به‌ترتیب پی‌وی ۰ تا ۲۰۰۰، گروه ۰ تا ۵۲ و میرور ۰ تا ۲۰۰۰ MB باشن."
+        error = ("سقف‌ها باید به‌ترتیب پی‌وی ۰ تا ۲۰۰۰، گروه ۰ تا ۲۰۰۰ و میرور ۰ تا ۲۰۰۰ MB باشن."
                  if command.command == "limits" else "میرور باید فعال باشه و نشانی HTTP(S) بدون مسیر یا اطلاعات ورود باشه.")
         await message.answer(error)
         return

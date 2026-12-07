@@ -36,7 +36,7 @@ async def test_bare_file_uses_direct_transfer(monkeypatch, suffix, chat_type):
 
 @pytest.mark.asyncio
 async def test_direct_group_size_is_reported_before_reading_body(monkeypatch, tmp_path):
-    settings = Settings(data_dir=tmp_path, telegram_api_url="http://127.0.0.1:8081", _env_file=None)
+    settings = Settings(data_dir=tmp_path, _env_file=None)
     settings.tmp_dir.mkdir()
     content = Mock()
 

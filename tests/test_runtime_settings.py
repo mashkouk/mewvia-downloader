@@ -46,6 +46,22 @@ def test_mirror_address_rejects_credentials_and_cannot_enable_listener(tmp_path)
 
 
 @pytest.mark.asyncio
+async def test_group_cap_reaches_two_gigabytes_with_local_api(tmp_path):
+    settings = Settings(data_dir=tmp_path, telegram_api_url="http://127.0.0.1:8081", _env_file=None)
+    save_runtime_settings(settings, max_group_mb=2000)
+    restarted = Settings(data_dir=tmp_path, telegram_api_url="http://127.0.0.1:8081", _env_file=None)
+    load_runtime_settings(restarted)
+    assert upload_limit(restarted, -1001) == 2_000_000_000
+
+    state = SimpleNamespace(clear=AsyncMock())
+    query = SimpleNamespace(data="access:pick:group:2000", message=None, answer=AsyncMock())
+    await pick_cap(query, restarted, state)
+    assert restarted.max_group_mb == 2000
+    with pytest.raises(ValueError):
+        save_runtime_settings(restarted, max_group_mb=2001)
+
+
+@pytest.mark.asyncio
 async def test_owner_preset_changes_one_cap_and_default_restores_it(tmp_path):
     settings = Settings(data_dir=tmp_path, _env_file=None)
     save_runtime_settings(settings, max_private_mb=30)

@@ -11,7 +11,7 @@ from urllib.parse import urlsplit
 
 from app.config import Settings
 
-LIMITS = {"private": ("max_private_mb", 2000), "group": ("max_group_mb", 52), "mirror": ("max_mirror_mb", 2000)}
+LIMITS = {"private": ("max_private_mb", 2000), "group": ("max_group_mb", 2000), "mirror": ("max_mirror_mb", 2000)}
 _MAX = {field: limit for field, limit in LIMITS.values()}
 _FILE = "runtime-settings.json"
 _MIRROR_URL = re.compile(r"https?://(?:\[[0-9A-Fa-f:]+\]|[A-Za-z0-9.-]+)(?::[0-9]{1,5})?/?")
