@@ -6,7 +6,7 @@ import os
 import shutil
 from collections import OrderedDict
 from collections.abc import Callable
-from contextlib import suppress
+from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 from secrets import token_urlsafe
 from time import monotonic
@@ -101,6 +101,26 @@ class InvalidFile(Exception):
     pass
 
 
+@asynccontextmanager
+async def _waiting_status(status: Message, text: str):
+    """Keep the status message alive while Telegram prepares a file, showing elapsed seconds."""
+    started = monotonic()
+
+    async def tick() -> None:
+        while True:
+            await asyncio.sleep(4)
+            with suppress(TelegramAPIError, TimeoutError):
+                async with asyncio.timeout(5):
+                    await status.edit_text(f"{text} · {int(monotonic() - started)} ثانیه")
+
+    task = asyncio.create_task(tick())
+    try:
+        yield
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+
 class BoundedWriter:
     def __init__(self, file, size: int, root: Path, progress: Callable[[int, int | None], None] | None = None):
         self.file = file
@@ -148,7 +168,8 @@ async def receive_file(message: Message, bot: Bot, settings: Settings) -> None:
 
     async def fetch(stream, status):
         started = monotonic()
-        info = await bot.get_file(attachment.file_id)
+        async with _waiting_status(status, "⏳ در انتظار تحویل فایل از تلگرام"):
+            info = await bot.get_file(attachment.file_id)
         if not info.file_path:
             raise InvalidFile("تلگرام مسیر دریافت این فایل رو برنگردوند.")
         log.info("file_link_get_file", seconds=round(monotonic() - started, 2), size=size)
