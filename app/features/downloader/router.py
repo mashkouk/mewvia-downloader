@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import io
+import os
 import re
 import tempfile
 import time
@@ -1330,6 +1331,20 @@ async def cmd_cookie_info(message: Message, session: AsyncSession) -> None:
     await message.reply(text, reply_markup=kb.as_markup())
 
 
+@router.message(Command("ytcookie"), IsAdmin(), F.chat.type == ChatType.PRIVATE)
+async def cmd_youtube_cookie(message: Message) -> None:
+    """Explain how to register YouTube cookies that bypass the bot check."""
+    await message.reply(
+        "🎬 <b>کوکی یوتیوب</b>\n\n"
+        "یوتیوب گاهی دانلود از IP سرور را «نیازمند ورود» می‌کند. برای رفع یک‌باره:\n\n"
+        "۱. در مرورگر دسکتاپ وارد <b>youtube.com</b> شو (بهتر است یک اکانت جدا بسازی).\n"
+        "۲. افزونهٔ «Get cookies.txt LOCALLY» را نصب کن.\n"
+        "۳. در youtube.com خروجی <b>Netscape</b> بگیر.\n"
+        "۴. فایل را با نام <code>youtube.txt</code> همین‌جا بفرست.\n\n"
+        "ربات آن را خصوصی ذخیره می‌کند و از همان لحظه برای جست‌وجو و دانلود یوتیوب استفاده می‌شود."
+    )
+
+
 def _is_cookie_file_upload(message: Message) -> bool:
     if (
         message.animation
@@ -1354,7 +1369,7 @@ def _is_cookie_file_upload(message: Message) -> bool:
     IsAdmin(),
     _is_cookie_file_upload,
 )
-async def upload_cookie_file(message: Message, bot: Bot, session: AsyncSession) -> None:
+async def upload_cookie_file(message: Message, bot: Bot, session: AsyncSession, settings: Settings) -> None:
     """Allow admins to upload cookies.txt directly to add to the account pool."""
     doc = message.document
     if not doc or not doc.file_name:
@@ -1372,6 +1387,25 @@ async def upload_cookie_file(message: Message, bot: Bot, session: AsyncSession) 
     buf = io.BytesIO()
     await bot.download_file(file_info.file_path, destination=buf)
     raw_text = buf.getvalue().decode("utf-8", errors="ignore")
+
+    if "youtube" in file_name or file_name.startswith("yt"):
+        text = raw_text.lstrip("\ufeff")
+        if "# Netscape HTTP Cookie File" not in text and "\t" not in text:
+            await message.reply(
+                "⚠️ <b>فایل کوکی معتبر نیست</b>\n"
+                "خروجی باید از نوع <b>Netscape</b> باشد (فایل <code>.txt</code> با خطوط تب‌دار)."
+            )
+            return
+        target = settings.cookie_dir / "youtube.txt"
+        target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        target.write_text(text, encoding="utf-8")
+        os.chmod(target, 0o600)
+        await message.reply(
+            "✅ <b>کوکی یوتیوب ذخیره شد</b>\n"
+            "از این به بعد جست‌وجو و دانلود یوتیوب با این کوکی انجام می‌شود.\n"
+            "اگر کوکی منقضی شد، فایل تازه را دوباره بفرست."
+        )
+        return
 
     from app.admin.cookies_router import (
         ready_registry,

@@ -743,7 +743,8 @@ def _probe_info_sync(url: str, cookie_file: str | None = None) -> DownloadInfo:
                 )
             if "sign in to confirm" in err_lower or "bot" in err_lower:
                 raise ConversionError(
-                    "⚠️ یوتیوب برای دیدن این ویدیو تأیید می‌خواد و فعلاً نمی‌تونم دانلودش کنم."
+                    "⚠️ یوتیوب برای این ویدیو تأیید ورود می‌خواهد.\n"
+                    "👤 ادمین: با <code>/ytcookie</code> کوکی یوتیوب را ثبت کن."
                 )
             if "private" in err_lower:
                 raise ConversionError("🔒 این ویدیو خصوصیه.")
@@ -1061,6 +1062,7 @@ def _download_video_sync(
         format_str=format_str,
         timeout=45,
         max_filesize=max_bytes,
+        platform_key=detect_platform(url)[0],
         cookie_file=cookie_file,
     )
     opts["merge_output_format"] = "mp4"
@@ -1123,7 +1125,8 @@ def _download_video_sync(
                 ) from None
             if "sign in to confirm" in err_str:
                 raise ConversionError(
-                    "⚠️ یوتیوب برای دیدن این ویدیو تأیید می‌خواد و فعلاً نمی‌تونم دانلودش کنم."
+                    "⚠️ یوتیوب برای این ویدیو تأیید ورود می‌خواهد.\n"
+                    "👤 ادمین: با <code>/ytcookie</code> کوکی یوتیوب را ثبت کن."
                 ) from None
             raise
 
@@ -1165,6 +1168,7 @@ def _download_audio_sync(
         postprocessors=postprocessors,
         timeout=45,
         max_filesize=max_bytes,
+        platform_key=detect_platform(url)[0],
         cookie_file=cookie_file,
     )
     opts["postprocessor_args"] = {"FFmpegExtractAudio": ["-threads", "2"]}
@@ -1183,7 +1187,8 @@ def _download_audio_sync(
             ) from None
         if "sign in to confirm" in err_str:
             raise ConversionError(
-                "⚠️ یوتیوب برای این ویدیو درخواست تأیید هویت (Bot Verification) داده است."
+                "⚠️ یوتیوب برای این ویدیو درخواست تأیید هویت (Bot Verification) داده است.\n"
+                "👤 ادمین: با <code>/ytcookie</code> کوکی یوتیوب را ثبت کن."
             ) from None
         raise
 

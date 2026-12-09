@@ -238,3 +238,31 @@ def test_probe_keeps_source_channel(monkeypatch: pytest.MonkeyPatch) -> None:
 
     assert info.uploader_id == "natgeo"
     assert info.uploader_url == "https://www.instagram.com/natgeo/"
+
+
+def test_ytdlp_opts_use_registered_youtube_cookie(monkeypatch, tmp_path) -> None:
+    cookie = tmp_path / "youtube.txt"
+    cookie.write_text("# Netscape HTTP Cookie File\n")
+    monkeypatch.setattr(
+        dl, "get_settings",
+        lambda: types.SimpleNamespace(cookie_dir=tmp_path, media_proxy=""),
+    )
+
+    opts = dl._build_ytdlp_opts(platform_key="youtube")
+
+    assert opts["cookiefile"] == str(cookie)
+
+
+def test_video_download_requests_platform_cookie_file(monkeypatch, tmp_path) -> None:
+    seen: dict = {}
+
+    def fake_build(**kwargs):
+        seen.update(kwargs)
+        raise RuntimeError("stop before network")
+
+    monkeypatch.setattr(dl, "_build_ytdlp_opts", fake_build)
+
+    with pytest.raises(RuntimeError):
+        dl._download_video_sync("https://youtu.be/abc", tmp_path)
+
+    assert seen["platform_key"] == "youtube"

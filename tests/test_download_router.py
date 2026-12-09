@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock
 import pytest
 from aiogram.enums import ChatType
 
+from app.config import Settings
 from app.media.downloader import DownloadInfo
 
 r = importlib.import_module("app.features.downloader.router")
@@ -307,3 +308,49 @@ async def test_playlist_card_shows_source_channel(monkeypatch) -> None:
     card = message.reply.await_args_list[-1].args[0]
     assert "@somechannel" in card
     assert "youtube.com/@somechannel" in card
+
+
+@pytest.mark.asyncio
+async def test_admin_can_upload_youtube_cookies(tmp_path) -> None:
+    cookie_text = "# Netscape HTTP Cookie File\n.youtube.com\tTRUE\t/\tTRUE\t0\tSID\tabc\n"
+    message = SimpleNamespace(
+        document=SimpleNamespace(file_id="f", file_name="youtube.txt", file_size=len(cookie_text)),
+        reply=AsyncMock(),
+    )
+
+    async def download(_path, *, destination, **_kwargs):
+        destination.write(cookie_text.encode())
+
+    bot = SimpleNamespace(
+        get_file=AsyncMock(return_value=SimpleNamespace(file_path="cookies/youtube.txt")),
+        download_file=download,
+    )
+    settings = Settings(data_dir=tmp_path, _env_file=None)
+
+    await r.upload_cookie_file(message, bot, AsyncMock(), settings)
+
+    target = tmp_path / "cookies" / "youtube.txt"
+    assert target.read_text() == cookie_text
+    assert (target.stat().st_mode & 0o777) == 0o600
+    assert "ذخیره شد" in message.reply.await_args.args[0]
+
+
+@pytest.mark.asyncio
+async def test_youtube_cookie_upload_rejects_non_netscape_file(tmp_path) -> None:
+    message = SimpleNamespace(
+        document=SimpleNamespace(file_id="f", file_name="youtube.txt", file_size=3),
+        reply=AsyncMock(),
+    )
+
+    async def download(_path, *, destination, **_kwargs):
+        destination.write(b"junk")
+
+    bot = SimpleNamespace(
+        get_file=AsyncMock(return_value=SimpleNamespace(file_path="cookies/youtube.txt")),
+        download_file=download,
+    )
+
+    await r.upload_cookie_file(message, bot, AsyncMock(), Settings(data_dir=tmp_path, _env_file=None))
+
+    assert not (tmp_path / "cookies" / "youtube.txt").exists()
+    assert "معتبر نیست" in message.reply.await_args.args[0]
