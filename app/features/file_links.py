@@ -147,15 +147,28 @@ async def receive_file(message: Message, bot: Bot, settings: Settings) -> None:
         return
 
     async def fetch(stream, status):
+        started = monotonic()
         info = await bot.get_file(attachment.file_id)
         if not info.file_path:
             raise InvalidFile("تلگرام مسیر دریافت این فایل رو برنگردوند.")
+        log.info("file_link_get_file", seconds=round(monotonic() - started, 2), size=size)
         writer = BoundedWriter(stream, size, settings.file_link_dir)
+        first_byte: list[float] = []
+
+        def on_progress(done: int, total: int | None) -> None:
+            if not first_byte:
+                first_byte.append(monotonic())
+                log.info("file_link_first_byte", seconds=round(first_byte[0] - started, 2))
+            progress.update(done, total)
+
         async with TransferProgress(status, "⬇️ دریافت فایل از تلگرام", name=attachment.file_name) as progress:
-            writer.progress = progress.update
+            writer.progress = on_progress
             progress.update(0, size)
             await bot.download_file(info.file_path, destination=writer, seek=False,
                                     timeout=settings.media_download_timeout)
+        elapsed = monotonic() - started
+        log.info("file_link_downloaded", seconds=round(elapsed, 1), bytes=writer.written,
+                 mb_per_second=round(writer.written / elapsed / 1_000_000, 1) if elapsed else None)
         if writer.written != size:
             raise InvalidFile("تلگرام فایل رو کامل نفرستاد.")
         return attachment.file_name or ("video.mp4" if message.video else "download"), size
