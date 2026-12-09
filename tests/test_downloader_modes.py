@@ -220,3 +220,21 @@ def test_downloadinfo_defaults_for_playlist() -> None:
     assert info.is_playlist is False
     assert info.playlist_count == 0
     assert info.playlist_items == ()
+
+
+def test_probe_keeps_source_channel(monkeypatch: pytest.MonkeyPatch) -> None:
+    _install_info(
+        monkeypatch,
+        {
+            "title": "A clip",
+            "uploader": "Nat Geo",
+            "uploader_id": "natgeo",
+            "uploader_url": "https://www.instagram.com/natgeo/",
+            "formats": [{"vcodec": "h264", "acodec": "aac", "ext": "mp4"}],
+        },
+    )
+
+    info = dl._probe_info_sync("https://www.instagram.com/reel/abc/")
+
+    assert info.uploader_id == "natgeo"
+    assert info.uploader_url == "https://www.instagram.com/natgeo/"

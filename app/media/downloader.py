@@ -121,6 +121,8 @@ class DownloadInfo:
     playlist_count: int = 0
     playlist_items: tuple[dict[str, Any], ...] = ()
     video_qualities: tuple[tuple[int, int | None], ...] = ()
+    uploader_id: str | None = None
+    uploader_url: str | None = None
 
 
 SUPPORTED_PLATFORMS: frozenset[str] = frozenset(
@@ -779,6 +781,8 @@ def _probe_info_sync(url: str, cookie_file: str | None = None) -> DownloadInfo:
     duration_str = human_duration(float(duration_sec)) if duration_sec else "—"
 
     uploader = info.get("uploader") or info.get("channel") or info.get("creator")
+    uploader_id = str(info.get("uploader_id") or info.get("channel_id") or "").strip() or None
+    uploader_url = str(info.get("uploader_url") or info.get("channel_url") or "").strip() or None
     thumbnail = info.get("thumbnail") or (
         info["thumbnails"][-1]["url"] if info.get("thumbnails") else None
     )
@@ -852,6 +856,8 @@ def _probe_info_sync(url: str, cookie_file: str | None = None) -> DownloadInfo:
         duration_seconds=duration_sec,
         duration_str=duration_str,
         uploader=uploader,
+        uploader_id=uploader_id,
+        uploader_url=uploader_url,
         thumbnail_url=thumbnail,
         is_video=has_video and not is_audio_only,
         is_audio_only=is_audio_only,

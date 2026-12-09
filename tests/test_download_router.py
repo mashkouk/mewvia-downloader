@@ -266,3 +266,44 @@ async def test_url_filter_private_chat_accepts_public_generic_link() -> None:
     filter_obj = r.ContainsMediaUrlFilter()
     result = await filter_obj(_FilterMessage("look at https://example.com/page"))
     assert result == {"extracted_url": "https://example.com/page"}
+
+
+def test_channel_suffix_links_source_handle():
+    info = _info(uploader_id="natgeo", uploader_url="https://www.instagram.com/natgeo/")
+    suffix = r._channel_suffix(info)
+    assert "@natgeo" in suffix
+    assert 'href="https://www.instagram.com/natgeo/"' in suffix
+
+
+def test_channel_suffix_skips_youtube_channel_ids_and_unsafe_urls():
+    assert r._channel_suffix(_info(uploader_id="UC" + "x" * 22)) == ""
+    info = _info(uploader_id="someone", uploader_url="http://127.0.0.1/private")
+    assert "href" not in r._channel_suffix(info)
+
+
+@pytest.mark.asyncio
+async def test_download_context_carries_source_channel(monkeypatch) -> None:
+    info = _info(uploader_id="natgeo", uploader_url="https://www.instagram.com/natgeo/")
+    performed, _ = await _run_handle_url(monkeypatch, info)
+    suffix = performed[0]["ctx"]["channel_suffix"]
+    assert "@natgeo" in suffix
+    assert "instagram.com/natgeo" in suffix
+
+
+@pytest.mark.asyncio
+async def test_playlist_card_shows_source_channel(monkeypatch) -> None:
+    info = _info(
+        url="https://www.youtube.com/playlist?list=abc",
+        platform_key="youtube",
+        platform_name="یوتیوب",
+        uploader_id="@somechannel",
+        uploader_url="https://www.youtube.com/@somechannel",
+        is_playlist=True,
+        playlist_count=1,
+        playlist_items=({"title": "One", "url": "https://example.com/1"},),
+    )
+    performed, message = await _run_handle_url(monkeypatch, info)
+    assert performed == []
+    card = message.reply.await_args_list[-1].args[0]
+    assert "@somechannel" in card
+    assert "youtube.com/@somechannel" in card

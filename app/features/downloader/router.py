@@ -19,6 +19,7 @@ import time
 import zipfile
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 from aiogram import Bot, F, Router, html
 from aiogram.enums import ChatType
@@ -49,6 +50,7 @@ from app.features.registry import Feature, register
 from app.filters import IsAdmin
 from app.media.downloader import (
     SUPPORTED_PLATFORMS,
+    DownloadInfo,
     create_token,
     detect_platform,
     download_audio,
@@ -110,6 +112,37 @@ _VIDEO_SUFFIXES = frozenset({".mp4", ".m4v", ".mov", ".mkv", ".webm"})
 
 def _is_video_file(path: Path) -> bool:
     return path.suffix.lower() in _VIDEO_SUFFIXES
+
+
+_HANDLE_RE = re.compile(r"[A-Za-z0-9_.-]{2,64}")
+
+
+def _channel_handle(info: DownloadInfo) -> str:
+    """Best-effort username of the source channel/page, e.g. ``@natgeo``."""
+    candidates: list[str] = []
+    if info.uploader_url:
+        candidates.append(urlsplit(info.uploader_url).path.strip("/").rsplit("/", 1)[-1])
+    candidates.append(info.uploader_id or "")
+    for raw in candidates:
+        handle = raw.strip().lstrip("@")
+        if not _HANDLE_RE.fullmatch(handle):
+            continue
+        # Numeric ids, YouTube UC… ids and Reddit t2_… ids are not usernames.
+        if handle.isdigit() or handle.startswith("t2_") or (len(handle) == 24 and handle.startswith("UC")):
+            continue
+        return f"@{handle}"
+    return ""
+
+
+def _channel_suffix(info: DownloadInfo) -> str:
+    """Render `` · @handle`` next to the platform name, linking to the source."""
+    handle = _channel_handle(info)
+    if not handle:
+        return ""
+    url = (info.uploader_url or "").strip()
+    if url and is_safe_remote_url(url):
+        return f' · <a href="{html.quote(url)}">{html.quote(handle)}</a>'
+    return f" · {html.quote(handle)}"
 
 
 async def _edit_status(status_msg: ProgressController | Message | None, text: str) -> bool:
@@ -180,13 +213,18 @@ async def _perform_download(
     registry = await ready_registry()
     url = str(ctx.get("url", ""))
     platform_key = str(ctx.get("platform_key", "other"))
+    platform_name = str(ctx.get("platform_name") or "رسانه")
+    channel_suffix = str(ctx.get("channel_suffix") or "")
     title = str(ctx.get("title", "media"))
     start_time = time.perf_counter()
     limit = upload_limit(settings, chat_id)
     track_transfer(platform_key)
 
     async def waiting(position: int) -> None:
-        await _edit_status(status_msg, f"⏳ توی صف فایل‌های حجیم هستی · نوبت {fa_digits(str(position))}")
+        await _edit_status(
+            status_msg,
+            f"⏳ <b>در صف فایل‌های حجیم</b>\n🔢 نوبت: <code>{fa_digits(str(position))}</code>",
+        )
 
     notify_queue(waiting)
 
@@ -229,7 +267,7 @@ async def _perform_download(
 
                 downloaded_file = await watch_download(status_msg, lambda: run_media_job(
                     settings, _do_video, stage="download_video", timeout=settings.media_download_timeout,
-                ), "⬇️ دانلود ویدیو"
+                ), f"⬇️ دانلود ویدیو از {platform_name}{channel_suffix}"
                 )
                 file_size = downloaded_file.stat().st_size
                 await admit_transfer(file_size)
@@ -309,7 +347,7 @@ async def _perform_download(
 
                 downloaded_file = await watch_download(status_msg, lambda: run_media_job(
                     settings, _do_audio, stage="download_audio", timeout=settings.media_download_timeout,
-                ), "⬇️ دانلود صدا"
+                ), f"🎵 دانلود صدا از {platform_name}{channel_suffix}"
                 )
                 file_size = downloaded_file.stat().st_size
                 await admit_transfer(file_size)
@@ -398,7 +436,8 @@ async def _perform_download(
                     if status_msg is None:
                         return await fetch()
                     async with TransferProgress(
-                        status_msg, "⬇️ دانلود گالری", sample=lambda: _gallery_downloaded_bytes(work_dir / "gallery"),
+                        status_msg, f"🖼 دانلود گالری از {platform_name}{channel_suffix}",
+                        sample=lambda: _gallery_downloaded_bytes(work_dir / "gallery"),
                     ):
                         return await fetch()
 
@@ -611,7 +650,7 @@ async def _perform_download(
 
                 downloaded_file = await watch_download(status_msg, lambda: run_media_job(
                     settings, _do_spotify, stage="download_spotify", timeout=settings.media_download_timeout,
-                ), "⬇️ دانلود آهنگ"
+                ), f"🟢 دانلود آهنگ از {platform_name}{channel_suffix}"
                 )
                 file_size = downloaded_file.stat().st_size
 
@@ -827,7 +866,8 @@ async def _perform_download(
                         real_pct = int((sent_count / total_items) * 100)
 
                         header_text = (
-                            f"📥 <b>در حال دانلود آلبوم</b> • <code>{cur_fa}/{tot_fa}</code>"
+                            f"📥 <b>در حال دانلود آلبوم از {platform_name}</b>"
+                            f"{channel_suffix} • <code>{cur_fa}/{tot_fa}</code>"
                         )
                         track_text = f"🎵 <b>{html.quote(it_title)}</b>"
                         artist_text = f"👤 <i>{html.quote(it_artist)}</i>" if it_artist else None
@@ -1156,7 +1196,8 @@ async def _handle_url_input(
                 else "download"
             )
             card_text = (
-                f"{registry.text(p_slot)} <b>دانلود {type_str} از {info.platform_name}</b>\n\n"
+                f"{registry.text(p_slot)} <b>دانلود {type_str} از {info.platform_name}</b>"
+                f"{_channel_suffix(info)}\n\n"
                 f"{title_line}"
                 f"{uploader_line}"
                 f"{count_line}\n"
@@ -1164,7 +1205,7 @@ async def _handle_url_input(
             )
         else:
             card_text = (
-                f"{registry.text('youtube')} <b>دانلود از یوتیوب</b>\n\n"
+                f"{registry.text('youtube')} <b>دانلود از یوتیوب</b>{_channel_suffix(info)}\n\n"
                 f"{title_line}"
                 f"{uploader_line}"
                 f"{duration_line}\n"
@@ -1208,12 +1249,16 @@ async def _handle_url_input(
         action = "video"
 
     progress: ProgressController | Message | None = None
+    channel_suffix = _channel_suffix(info)
     try:
         progress = await ProgressController.start(
             bot=bot,
             chat_id=message.chat.id,
             reply_to_id=message.message_id,
-            initial_stage=f"در حال دانلود از {info.platform_name}…",
+            initial_stage=(
+                f"{info.platform_icon} <b>در حال دانلود از {info.platform_name}</b>"
+                f"{channel_suffix}"
+            ),
             session=session,
             replace_msg=status_msg,
         )
@@ -1225,6 +1270,8 @@ async def _handle_url_input(
         "url": url,
         "platform_key": info.platform_key,
         "platform_name": info.platform_name,
+        "platform_icon": info.platform_icon,
+        "channel_suffix": channel_suffix,
         "title": info.title,
         "uploader": info.uploader,
         "thumbnail_url": info.thumbnail_url,
@@ -1471,7 +1518,13 @@ async def execute_download(
 
     await query.answer()
     is_pl = action.startswith("pl_")
-    stage_text = "دارم آلبوم رو دانلود می‌کنم…" if is_pl else "دارم فایل رو دانلود می‌کنم…"
+    platform_name = str(ctx.get("platform_name") or "رسانه")
+    channel_suffix = str(ctx.get("channel_suffix") or "")
+    icon = str(ctx.get("platform_icon") or "📥")
+    stage_text = (
+        f"{icon} <b>در حال دانلود {'آلبوم' if is_pl else 'فایل'} از {platform_name}</b>"
+        f"{channel_suffix}"
+    )
     progress: ProgressController | Message | None = None
     try:
         progress = await ProgressController.start(
@@ -1486,7 +1539,7 @@ async def execute_download(
         log.warning("progress_controller_start_failed", error=str(p_exc))
         progress = (
             msg
-            if await _edit_status(msg, f"⏳ <b>{stage_text}</b>")
+            if await _edit_status(msg, stage_text)
             else None
         )
 
