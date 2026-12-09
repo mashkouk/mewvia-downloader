@@ -6,15 +6,17 @@ from contextvars import ContextVar
 from html import escape
 from typing import TypeVar
 
-from aiogram.exceptions import TelegramAPIError, TelegramRetryAfter
+from aiogram.exceptions import TelegramAPIError, TelegramBadRequest, TelegramRetryAfter
 from aiogram.types import Message
 
+from app.core.logging import get_logger
 from app.core.units import fa_digits, human_bytes, human_duration
 from app.ui import status_board
 from app.ui.progress import render_activity_bar, render_progress_bar
 from app.ui.rich import edit_rich, text_blocks
 
 T = TypeVar("T")
+log = get_logger(__name__)
 _observer: ContextVar[Callable[[int, int | None], None] | None] = ContextVar("download_progress", default=None)
 
 
@@ -90,9 +92,10 @@ class TransferProgress:
 
     async def _run(self) -> None:
         last = None
-        delay = 3.0
+        delay = 0.0
         while True:
-            await asyncio.sleep(delay)
+            if delay:
+                await asyncio.sleep(delay)
             delay = 3.0
             if self.sample is not None:
                 try:
@@ -104,15 +107,27 @@ class TransferProgress:
                 continue
             try:
                 async with asyncio.timeout(5):
-                    if hasattr(self.message, "edit_progress_rich"):
-                        await self.message.edit_progress_rich(text)
-                    else:
-                        await edit_rich(self.message, text_blocks(text), text, markup=self.reply_markup)
+                    try:
+                        if hasattr(self.message, "edit_progress_rich"):
+                            await self.message.edit_progress_rich(text)
+                        else:
+                            await edit_rich(self.message, text_blocks(text), text, markup=self.reply_markup)
+                    except TelegramBadRequest as exc:
+                        if "message is not modified" in exc.message.lower():
+                            last = text
+                            continue
+                        log.debug("progress_rich_edit_fallback", error=str(exc))
+                        await self.message.edit_text(text)
+                if not getattr(self, "_logged_tick", False):
+                    self._logged_tick = True
+                    log.info("progress_tick", percent=self.percent, message_id=self.message.message_id)
                 last = text
             except TelegramRetryAfter as exc:
                 delay = max(delay, exc.retry_after)
-            except (TelegramAPIError, TimeoutError):
-                pass
+            except (TelegramAPIError, TimeoutError) as exc:
+                log.debug("progress_edit_error", error_type=type(exc).__name__, error=str(exc))
+            except Exception as exc:  # noqa: BLE001 - never let the ticker die silently
+                log.warning("progress_ticker_error", error_type=type(exc).__name__, error=str(exc))
 
     async def __aenter__(self) -> 'TransferProgress':
         status_board.add(status_board.Task(

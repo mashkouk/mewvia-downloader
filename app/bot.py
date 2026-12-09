@@ -56,10 +56,13 @@ class AccessMiddleware(BaseMiddleware):
         if not owner and self.settings.allowed_user_ids and (
             user.id not in self.settings.allowed_user_ids and not self.settings.is_admin(user.id)
         ):
+            if private:
+                log.info("access_dropped", reason="not_allowed", user=user.id, chat=chat.id)
             return None
         if self.factory is not None and not owner:
             async with self.factory() as check:
                 if await access.denied(check, user.id, chat.id, not private):
+                    log.info("access_dropped", reason="blocked", user=user.id, chat=chat.id, private=private)
                     return None
         result = await handler(event, data)
         if (self.factory is not None and result is not UNHANDLED and isinstance(event, Update)

@@ -20,6 +20,7 @@ from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMar
 
 from app.config import Settings
 from app.core.errors import ConversionError
+from app.core.logging import get_logger
 from app.core.units import human_bytes
 from app.file_links import TOKEN
 from app.features.direct_transfer import transfer_file
@@ -29,6 +30,7 @@ from app.ui.transfer_progress import TransferProgress
 
 router = Router(name="file_links")
 router.message.filter(F.chat.type == ChatType.PRIVATE)
+log = get_logger(__name__)
 _active: dict[int, int] = {}
 _FILE_LIMIT = 2_000_000_000
 _CAPACITY = 6_000_000_000
@@ -134,6 +136,8 @@ async def receive_file(message: Message, bot: Bot, settings: Settings) -> None:
         return
     limit = min(settings.mirror_limit, settings.download_limit)
     size = attachment.file_size
+    log.info("file_link_receive", chat=message.chat.id, size=size, name=getattr(attachment, "file_name", None),
+             kind="video" if message.video else "document")
     if not size or size <= 0:
         await message.reply("⚠️ تلگرام حجم معتبر فایل رو اعلام نکرد؛ فایل رو دوباره بفرست.")
         return
