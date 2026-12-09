@@ -146,6 +146,66 @@ def _channel_suffix(info: DownloadInfo) -> str:
     return f" · {html.quote(handle)}"
 
 
+def _source_line(platform_icon: str, channel_suffix: str) -> str:
+    """Turn the inline `` · @handle`` suffix into a standalone source row."""
+    source = channel_suffix.strip().lstrip("·").strip()
+    if not source:
+        return ""
+    return f"{platform_icon} <b>منبع:</b> {source}"
+
+
+def _final_caption(
+    *,
+    kind: str,
+    title: str,
+    uploader: str,
+    platform_icon: str,
+    channel_suffix: str,
+    duration_str: str,
+    size: int | None,
+    count: int | None,
+    bot_username: str,
+) -> str:
+    """Build the polished caption that ships with the sent media.
+
+    Kept within Telegram's 1024-character caption limit by shortening the title
+    first, never by slicing through an HTML tag.
+    """
+    head_icon = {"video": "🎬", "audio": "🎵", "photo": "🖼"}.get(kind, "📥")
+    source = _source_line(platform_icon, channel_suffix)
+    handle_match = re.search(r"@[\w.-]+", source)
+    handle = handle_match.group(0) if handle_match else ""
+
+    for max_title in (90, 60, 40, 20, 0):
+        lines: list[str] = []
+        clean_title = title.strip()
+        if clean_title and max_title:
+            snippet = clean_title[:max_title] + ("…" if len(clean_title) > max_title else "")
+            lines.append(f"{head_icon} <b>{html.quote(snippet)}</b>")
+        if source:
+            lines.append(source)
+        if uploader and uploader.strip() and uploader.strip().lower() not in (
+            "unknown", "spotify", handle.lstrip("@").lower()
+        ):
+            lines.append(f"👤 <b>سازنده:</b> {html.quote(uploader.strip()[:64])}")
+        if kind == "video" and duration_str and duration_str != "—":
+            lines.append(f"⏱ <b>مدت:</b> <code>{fa_digits(duration_str)}</code>")
+        if count and count > 1:
+            lines.append(f"🗂 <b>تعداد:</b> <code>{fa_digits(str(count))}</code> فایل")
+        if size is not None:
+            label = "حجم کل" if count and count > 1 else "حجم"
+            lines.append(f"📦 <b>{label}:</b> <code>{human_bytes(size)}</code>")
+        footer = (
+            f'🐾 دانلود با <a href="https://t.me/{html.quote(bot_username)}">'
+            f"@{html.quote(bot_username)}</a>"
+        )
+        caption = "\n".join(lines)
+        caption = f"{caption}\n\n{footer}" if caption else footer
+        if len(caption) <= 1024:
+            return caption
+    return footer
+
+
 async def _edit_status(status_msg: ProgressController | Message | None, text: str) -> bool:
     """Edit the status message, tolerating deleted/uneditable messages."""
     if status_msg is None:
@@ -215,7 +275,10 @@ async def _perform_download(
     url = str(ctx.get("url", ""))
     platform_key = str(ctx.get("platform_key", "other"))
     platform_name = str(ctx.get("platform_name") or "رسانه")
+    platform_icon = str(ctx.get("platform_icon") or "📥")
     channel_suffix = str(ctx.get("channel_suffix") or "")
+    uploader = str(ctx.get("uploader") or "").strip()
+    duration_str = str(ctx.get("duration_str") or "")
     title = str(ctx.get("title", "media"))
     start_time = time.perf_counter()
     limit = upload_limit(settings, chat_id)
@@ -289,13 +352,17 @@ async def _perform_download(
                     )
                     return
 
-                caption_lines = [size_caption(file_size)]
-                if title:
-                    caption_lines.append(f"{registry.text('video')} <b>{html.quote(title)}</b>")
-                caption_lines.append(
-                    f"دانلود شده با @{settings.bot_username} {registry.text('paw')}"
+                caption = _final_caption(
+                    kind="video",
+                    title=title,
+                    uploader=uploader,
+                    platform_icon=platform_icon,
+                    channel_suffix=channel_suffix,
+                    duration_str=duration_str,
+                    size=file_size,
+                    count=None,
+                    bot_username=settings.bot_username,
                 )
-                caption = "\n\n".join(caption_lines)
 
                 v_w: int | None = None
                 v_h: int | None = None
@@ -369,7 +436,6 @@ async def _perform_download(
                     )
                     return
 
-                uploader = str(ctx.get("uploader") or "")
                 dur_secs = ctx.get("duration_seconds")
                 dur_int = (
                     int(dur_secs) if isinstance(dur_secs, (int, float)) and dur_secs > 0 else None
@@ -384,19 +450,17 @@ async def _perform_download(
                 if file_size > limit:
                     raise ConversionError("حجم فایل بیشتر از سقف ارسال است.")
 
-                audio_caption_lines = [size_caption(file_size)]
-                if title:
-                    audio_caption_lines.append(
-                        f"{registry.text('audio')} <b>{html.quote(title)}</b>"
-                    )
-                if uploader and uploader != "Unknown":
-                    audio_caption_lines.append(
-                        f"{registry.text('user')} <b>سازنده:</b> {html.quote(str(uploader))}"
-                    )
-                audio_caption_lines.append(
-                    f"دانلود شده با @{settings.bot_username} {registry.text('paw')}"
+                caption = _final_caption(
+                    kind="audio",
+                    title=title,
+                    uploader=uploader,
+                    platform_icon=platform_icon,
+                    channel_suffix=channel_suffix,
+                    duration_str=duration_str,
+                    size=file_size,
+                    count=None,
+                    bot_username=settings.bot_username,
                 )
-                caption = "\n\n".join(audio_caption_lines)
 
                 audio_kb = await music_keyboard(chat_id, user_id, "audio", title=title, artist=str(uploader), lyrics=lyrics or "")
                 await _edit_status(status_msg, f"<b>⬆️ ارسال آهنگ</b>\n<code>{render_activity_bar()}</code>\nدر حال ارسال به تلگرام…")
@@ -460,15 +524,17 @@ async def _perform_download(
                 upload_size = sum(gallery_sizes[f] for f in gallery_files)
                 for path in gallery_files:
                     await admit_transfer(gallery_sizes[path])
-                gallery_caption_lines = [f"حجم کل فایل‌های گالری: <code>{human_bytes(upload_size)}</code>"]
-                if title:
-                    gallery_caption_lines.append(
-                        f"{registry.text('photo')} <b>{html.quote(title)}</b>"
-                    )
-                gallery_caption_lines.append(
-                    f"دانلود شده با @{settings.bot_username} {registry.text('paw')}"
+                gallery_caption = _final_caption(
+                    kind="photo",
+                    title=title,
+                    uploader=uploader,
+                    platform_icon=platform_icon,
+                    channel_suffix=channel_suffix,
+                    duration_str=duration_str,
+                    size=upload_size,
+                    count=len(gallery_files),
+                    bot_username=settings.bot_username,
                 )
-                gallery_caption = "\n\n".join(gallery_caption_lines)
                 total = len(gallery_files)
 
                 async def show_gallery_upload(done: int) -> None:

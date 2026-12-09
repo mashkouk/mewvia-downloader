@@ -354,3 +354,60 @@ async def test_youtube_cookie_upload_rejects_non_netscape_file(tmp_path) -> None
 
     assert not (tmp_path / "cookies" / "youtube.txt").exists()
     assert "معتبر نیست" in message.reply.await_args.args[0]
+
+
+def test_final_caption_has_title_source_and_size() -> None:
+    caption = r._final_caption(
+        kind="video",
+        title="یک ویدیوی آزمایشی",
+        uploader="Nat Geo",
+        platform_icon="📱",
+        channel_suffix=' · <a href="https://www.instagram.com/natgeo/">@natgeo</a>',
+        duration_str="0:42",
+        size=4 * 1024 * 1024,
+        count=None,
+        bot_username="MewviaTestBot",
+    )
+
+    assert "🎬" in caption and "یک ویدیوی آزمایشی" in caption
+    assert "منبع:" in caption
+    assert 'href="https://www.instagram.com/natgeo/"' in caption
+    assert "Nat Geo" in caption
+    assert "حجم:" in caption
+    assert 'href="https://t.me/MewviaTestBot"' in caption
+
+
+def test_final_caption_omits_source_when_unknown() -> None:
+    caption = r._final_caption(
+        kind="audio",
+        title="Track",
+        uploader="",
+        platform_icon="🎵",
+        channel_suffix="",
+        duration_str="3:10",
+        size=1024,
+        count=None,
+        bot_username="MewviaTestBot",
+    )
+
+    assert "منبع" not in caption
+    assert "سازنده" not in caption
+    assert "Track" in caption
+
+
+def test_final_caption_stays_within_limit_with_long_title() -> None:
+    caption = r._final_caption(
+        kind="video",
+        title="<&>" * 200,
+        uploader="Someone",
+        platform_icon="📱",
+        channel_suffix=' · <a href="https://x.com/a">@a</a>',
+        duration_str="1:00",
+        size=10 * 1024 * 1024,
+        count=None,
+        bot_username="MewviaTestBot",
+    )
+
+    assert len(caption) <= 1024
+    assert caption.count("<b>") == caption.count("</b>")
+    assert caption.count("<a ") == caption.count("</a>")
