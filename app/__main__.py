@@ -17,7 +17,23 @@ from app.core.logging import get_logger, setup_logging
 from app.core.temp_cleanup import download_workspace
 from app.db.base import Base
 from app.db.session import dispose_engine, get_sessionmaker, init_engine
+from app.media.bot_api_cache import prune as prune_api_cache
 from app.runtime_settings import load_runtime_settings
+
+
+async def prune_api_cache_loop(settings, log) -> None:
+    """Keep the local Bot API cache from growing without bound while the bot runs."""
+    root = settings.bot_api_cache_dir
+    if root is None:
+        return
+    while True:
+        try:
+            removed = await asyncio.to_thread(prune_api_cache, root, settings.telegram_api_cache_max_age)
+            if removed:
+                log.info("bot_api_cache_pruned", files=removed)
+        except OSError as exc:
+            log.warning("bot_api_cache_prune_failed", error=str(exc))
+        await asyncio.sleep(900)
 
 
 async def main() -> None:
@@ -71,7 +87,13 @@ async def main() -> None:
             scope=BotCommandScopeAllPrivateChats(),
         )
         log.info("standalone_downloader_start", username=settings.bot_username)
-        await dispatcher.start_polling(bot, allowed_updates=dispatcher.resolve_used_update_types(), close_bot_session=False)
+        cleaner = asyncio.create_task(prune_api_cache_loop(settings, log))
+        try:
+            await dispatcher.start_polling(bot, allowed_updates=dispatcher.resolve_used_update_types(),
+                                           close_bot_session=False)
+        finally:
+            cleaner.cancel()
+            await asyncio.gather(cleaner, return_exceptions=True)
     finally:
         try:
             await bot.session.close()

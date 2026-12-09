@@ -9,6 +9,7 @@ from collections.abc import Callable
 from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 from secrets import token_urlsafe
+from stat import S_ISREG
 from time import monotonic
 from urllib.parse import quote
 
@@ -16,7 +17,8 @@ import aiohttp
 from aiogram import Bot, F, Router, html
 from aiogram.enums import ChatType
 from aiogram.exceptions import TelegramAPIError, TelegramNetworkError, TelegramRetryAfter
-from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, LinkPreviewOptions, Message
+from aiogram.types import (CallbackQuery, CopyTextButton, InlineKeyboardButton, InlineKeyboardMarkup,
+                           LinkPreviewOptions, Message)
 
 from app.config import Settings
 from app.core.errors import ConversionError
@@ -52,9 +54,9 @@ async def revoke_mirror(query: CallbackQuery, settings: Settings) -> None:
         await query.answer("نتونستم لینک رو لغو کنم.", show_alert=True)
         return
     _published_by.pop(token, None)
-    await query.answer("لینک لغو شد.")
+    await query.answer("✅ لینک لغو شد.")
     if isinstance(query.message, Message):
-        await query.message.edit_text("⏹ لینک میرور لغو شد.")
+        await query.message.edit_text("🗑 <b>لینک میرور حذف شد.</b>")
 
 
 async def offer_link_choice(message: Message, url: str) -> None:
@@ -63,10 +65,13 @@ async def offer_link_choice(message: Message, url: str) -> None:
         _choices.popitem(last=False)
     key = token_urlsafe(12)
     _choices[key] = (now + 600, message, url)
-    await message.reply("با این لینک چی کار کنم؟", reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
-        InlineKeyboardButton(text="📎 ارسال فایل", callback_data=f"mirror-choice:file:{key}"),
-        InlineKeyboardButton(text="🔗 لینک میرور", callback_data=f"mirror-choice:link:{key}"),
-    ]]))
+    await message.reply(
+        "🔗 <b>این لینک را چه کار کنم؟</b>\n🎯 یکی از گزینه‌ها را انتخاب کن.",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
+            InlineKeyboardButton(text="📎 ارسال به‌صورت فایل", callback_data=f"mirror-choice:file:{key}"),
+            InlineKeyboardButton(text="🪞 ساخت لینک میرور", callback_data=f"mirror-choice:link:{key}"),
+        ]]),
+    )
 
 
 @router.callback_query(F.data.startswith("mirror-choice:"))
@@ -146,6 +151,26 @@ class BoundedWriter:
         self.file.flush()
 
 
+def _hardlink_cached(settings: Settings, file_path: str, target: Path, size: int) -> bool:
+    """Publish straight from the local Bot API cache when it already holds the file."""
+    root = settings.bot_api_cache_dir
+    if root is None or not settings.bot_token or not file_path:
+        return False
+    cache = root / settings.bot_token / file_path
+    try:
+        info = cache.stat()
+    except OSError:
+        return False
+    if not S_ISREG(info.st_mode) or info.st_size != size:
+        return False
+    try:
+        os.link(cache, target)
+    except OSError as exc:
+        log.debug("file_link_hardlink_failed", error=str(exc))
+        return False
+    return True
+
+
 @router.message(F.document | F.video)
 @transfer_scope
 async def receive_file(message: Message, bot: Bot, settings: Settings) -> None:
@@ -159,40 +184,50 @@ async def receive_file(message: Message, bot: Bot, settings: Settings) -> None:
     log.info("file_link_receive", chat=message.chat.id, size=size, name=getattr(attachment, "file_name", None),
              kind="video" if message.video else "document")
     if not size or size <= 0:
-        await message.reply("⚠️ تلگرام حجم معتبر فایل رو اعلام نکرد؛ فایل رو دوباره بفرست.")
+        await message.reply("⚠️ <b>حجم فایل مشخص نیست</b>\n📎 تلگرام حجم معتبری اعلام نکرد؛ فایل را دوباره بفرست.")
         return
     if size > limit:
         limit_label = "۲ گیگابایت" if limit == _FILE_LIMIT else human_bytes(limit)
-        await message.reply(f"⚠️ حجم فایل بیشتر از سقف {limit_label} برای ساخت لینکه.")
+        await message.reply(
+            "⚠️ <b>فایل خیلی بزرگ است</b>\n"
+            f"📦 حجم: <code>{human_bytes(size)}</code>\n"
+            f"🚧 سقف مجاز: <code>{limit_label}</code>"
+        )
         return
 
-    async def fetch(stream, status):
+    name = attachment.file_name or ("video.mp4" if message.video else "download")
+
+    async def fetch(target: Path, status):
         started = monotonic()
         async with _waiting_status(status, "⏳ در انتظار تحویل فایل از تلگرام"):
             info = await bot.get_file(attachment.file_id)
         if not info.file_path:
-            raise InvalidFile("تلگرام مسیر دریافت این فایل رو برنگردوند.")
+            raise InvalidFile("تلگرام مسیر دریافت این فایل را برنگرداند.")
         log.info("file_link_get_file", seconds=round(monotonic() - started, 2), size=size)
-        writer = BoundedWriter(stream, size, settings.file_link_dir)
-        first_byte: list[float] = []
+        if _hardlink_cached(settings, info.file_path, target, size):
+            log.info("file_link_hardlinked", bytes=size, seconds=round(monotonic() - started, 2))
+            return name, size
+        with target.open("xb") as stream:
+            writer = BoundedWriter(stream, size, settings.file_link_dir)
+            first_byte: list[float] = []
 
-        def on_progress(done: int, total: int | None) -> None:
-            if not first_byte:
-                first_byte.append(monotonic())
-                log.info("file_link_first_byte", seconds=round(first_byte[0] - started, 2))
-            progress.update(done, total)
+            def on_progress(done: int, total: int | None) -> None:
+                if not first_byte:
+                    first_byte.append(monotonic())
+                    log.info("file_link_first_byte", seconds=round(first_byte[0] - started, 2))
+                progress.update(done, total)
 
-        async with TransferProgress(status, "⬇️ دریافت فایل از تلگرام", name=attachment.file_name) as progress:
-            writer.progress = on_progress
-            progress.update(0, size)
-            await bot.download_file(info.file_path, destination=writer, seek=False,
-                                    timeout=settings.media_download_timeout)
-        elapsed = monotonic() - started
-        log.info("file_link_downloaded", seconds=round(elapsed, 1), bytes=writer.written,
-                 mb_per_second=round(writer.written / elapsed / 1_000_000, 1) if elapsed else None)
-        if writer.written != size:
-            raise InvalidFile("تلگرام فایل رو کامل نفرستاد.")
-        return attachment.file_name or ("video.mp4" if message.video else "download"), size
+            async with TransferProgress(status, "⬇️ دریافت فایل از تلگرام", name=name) as progress:
+                writer.progress = on_progress
+                progress.update(0, size)
+                await bot.download_file(info.file_path, destination=writer, seek=False,
+                                        timeout=settings.media_download_timeout)
+            elapsed = monotonic() - started
+            log.info("file_link_downloaded", seconds=round(elapsed, 1), bytes=writer.written,
+                     mb_per_second=round(writer.written / elapsed / 1_000_000, 1) if elapsed else None)
+            if writer.written != size:
+                raise InvalidFile("تلگرام فایل را کامل نفرستاد.")
+        return name, size
 
     await _publish(message, settings, size, settings.media_download_timeout, fetch, remote=False)
 
@@ -204,19 +239,20 @@ async def mirror_url(message: Message, url: str, settings: Settings) -> None:
 
     limit = settings.mirror_limit
 
-    async def fetch(stream, status):
+    async def fetch(target: Path, status):
         async def admit(size: int) -> None:
             await admit_transfer(size)
             if size > SMALL_FILE_LIMIT and _active[message.chat.id] != limit:
                 _reserve_mirror(message.chat.id, settings.file_link_dir, limit)
 
-        async with TransferProgress(status, "⬇️ دانلود برای میرور") as progress:
-            return await download_direct_file(
-                url, stream, settings.file_link_dir, limit,
-                blocked_ips=settings.leech_blocked_ips, timeout=settings.direct_download_timeout,
-                progress=progress.update,
-                admit=admit,
-            )
+        with target.open("xb") as stream:
+            async with TransferProgress(status, "⬇️ دانلود برای میرور", name=url.rsplit("/", 1)[-1][:80]) as progress:
+                return await download_direct_file(
+                    url, stream, settings.file_link_dir, limit,
+                    blocked_ips=settings.leech_blocked_ips, timeout=settings.direct_download_timeout,
+                    progress=progress.update,
+                    admit=admit,
+                )
 
     await _publish(message, settings, limit, settings.direct_download_timeout, fetch, remote=True)
 
@@ -237,7 +273,7 @@ async def _publish(message, settings: Settings, reservation: int, timeout: int, 
     user = message.chat.id
     track_transfer("میرور")
     if user in _active:
-        await message.reply("⏳ فایل قبلی‌ات هنوز در حال دریافته؛ بعد از پایانش دوباره بفرست.")
+        await message.reply("⏳ <b>یک انتقال در جریان است</b>\nفایل قبلی‌ات هنوز در حال دریافته؛ بعد از پایانش دوباره بفرست.")
         return
     root = settings.file_link_dir
     token = token_urlsafe(32)
@@ -246,21 +282,24 @@ async def _publish(message, settings: Settings, reservation: int, timeout: int, 
     _active[user] = 0
     status = None
     try:
-        status = await message.reply("⬇️ در حال دریافت فایل و ساخت لینک…")
+        status = await message.reply("⬇️ <b>در حال ساخت لینک…</b>\n⏳ اتصال به تلگرام و دریافت فایل")
         async def waiting(position: int) -> None:
             with suppress(TelegramAPIError, TimeoutError):
                 async with asyncio.timeout(5):
-                    await status.edit_text(f"⏳ توی صف فایل‌های حجیم هستی · نوبت {position}")
+                    await status.edit_text(
+                        "⏳ <b>در صف فایل‌های حجیم</b>\n"
+                        f"🔢 نوبت تو: <code>{position}</code>"
+                    )
         notify_queue(waiting)
         try:
             if not remote:
                 await admit_transfer(reservation)
             _reserve_mirror(user, root, min(reservation, SMALL_FILE_LIMIT) if remote else reservation)
             async with asyncio.timeout(timeout):
-                with staging.open("xb") as stream:
-                    name, size = await fetch(stream, status)
-                    await admit_transfer(size)
-                    os.fchmod(stream.fileno(), 0o640)
+                name, size = await fetch(staging, status)
+                await admit_transfer(size)
+                with suppress(PermissionError):
+                    staging.chmod(0o640)
                 os.utime(staging, None)
                 staging.rename(published)
         except (TelegramAPIError, aiohttp.ClientError, OSError, TimeoutError, InvalidFile, DirectFileError, ConversionError, ValueError) as exc:
@@ -281,7 +320,7 @@ async def _publish(message, settings: Settings, reservation: int, timeout: int, 
                 reason = "فضای موقت سرور کافی نیست."
             else:
                 reason = "خواندن فایل تلگرام یا ذخیرهٔ موقت روی سرور ممکن نبود."
-            await status.edit_text(f"❌ لینک ساخته نشد.\n{html.quote(reason)}")
+            await status.edit_text(f"❌ <b>لینک ساخته نشد</b>\n{html.quote(reason)}")
             return
         name = name.replace("\\", "/")
         name = name.rsplit("/", 1)[-1].strip()[:100] or "download"
@@ -293,22 +332,25 @@ async def _publish(message, settings: Settings, reservation: int, timeout: int, 
             _published_by.popitem(last=False)
         _published_by[token] = (now + 1800, user)
         await status.edit_text(
-            f'✅ <a href="{html.quote(url)}">دانلود مستقیم فایل</a>\n'
-            f"حجم: <code>{human_bytes(size)}</code> · اعتبار: ۳۰ دقیقه\n"
-            "هر کسی لینک رو داشته باشه می‌تونه فایل رو دانلود کنه.",
+            "✅ <b>لینک دانلود آماده است</b>\n"
+            f'┃ 🔗 <a href="{html.quote(url)}">دانلود مستقیم فایل</a>\n'
+            f"┠ 📦 حجم: <code>{human_bytes(size)}</code>\n"
+            "┠ ⏱ اعتبار: <code>۳۰ دقیقه</code>\n"
+            "┖ 🔓 هر کسی لینک را داشته باشد می‌تواند دانلود کند.",
             link_preview_options=LinkPreviewOptions(is_disabled=True),
-            reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(
-                text="لغو لینک", callback_data=f"mirror-revoke:{token}",
-            )]]),
+            reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
+                InlineKeyboardButton(text="📋 کپی لینک", copy_text=CopyTextButton(text=url)),
+                InlineKeyboardButton(text="🗑 لغو لینک", callback_data=f"mirror-revoke:{token}"),
+            ]]),
         )
     except asyncio.CancelledError:
         if status is not None:
             with suppress(TelegramAPIError, TimeoutError):
                 async with asyncio.timeout(5):
-                    await status.edit_text("⏹ ساخت لینک متوقف شد.")
+                    await status.edit_text("⏹ <b>ساخت لینک لغو شد.</b>")
         raise
     except OSError:
-        await message.reply("❌ فضای موقت دریافت فایل در دسترس نیست.")
+        await message.reply("❌ <b>فضای موقت در دسترس نیست</b>\n📁 دریافت فایل ممکن نشد؛ کمی بعد دوباره امتحان کن.")
     finally:
         _active.pop(user, None)
         with suppress(OSError):

@@ -30,6 +30,8 @@ class Settings(BaseSettings):
     allowed_user_ids: Annotated[list[int], NoDecode] = Field(default_factory=list)
     allow_groups: bool = False
     telegram_api_url: str = ""
+    telegram_api_cache: str = ""
+    telegram_api_cache_max_age: int = Field(default=3600, ge=600)
     redis_url: str = Field(default="", repr=False)
     media_proxy: str = Field(default="", repr=False)
     leech_blocked_ips: Annotated[list[str], NoDecode] = Field(default_factory=list)
@@ -83,6 +85,10 @@ class Settings(BaseSettings):
     @property
     def uses_local_api(self) -> bool:
         return bool(self.telegram_api_url)
+
+    @property
+    def bot_api_cache_dir(self) -> Path | None:
+        return Path(self.telegram_api_cache) if self.telegram_api_cache else None
 
     @property
     def download_limit(self) -> int:
