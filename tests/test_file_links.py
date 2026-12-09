@@ -156,3 +156,12 @@ async def test_partial_attachment_is_not_published(tmp_path):
     assert not list(tmp_path.iterdir())
     assert "لینک ساخته نشد" in edit.await_args.args[0]
     assert "تلگرام فایل رو کامل نفرستاد" in edit.await_args.args[0]
+
+
+def test_bounded_writer_reports_download_progress(tmp_path):
+    seen: list[tuple[int, int | None]] = []
+    with (tmp_path / "stream").open("wb") as stream:
+        writer = mirror.BoundedWriter(stream, 6, tmp_path, progress=lambda done, total: seen.append((done, total)))
+        writer.write(b"abc")
+        writer.write(b"def")
+    assert seen == [(3, 6), (6, 6)]

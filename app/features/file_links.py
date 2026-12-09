@@ -5,6 +5,7 @@ import errno
 import os
 import shutil
 from collections import OrderedDict
+from collections.abc import Callable
 from contextlib import suppress
 from pathlib import Path
 from secrets import token_urlsafe
@@ -99,10 +100,11 @@ class InvalidFile(Exception):
 
 
 class BoundedWriter:
-    def __init__(self, file, size: int, root: Path):
+    def __init__(self, file, size: int, root: Path, progress: Callable[[int, int | None], None] | None = None):
         self.file = file
         self.size = size
         self.root = root
+        self.progress = progress
         self.written = 0
         self.next_check = 0
 
@@ -114,6 +116,8 @@ class BoundedWriter:
             if shutil.disk_usage(self.root).free < _RESERVE:
                 raise InvalidFile("فضای موقت سرور حین دریافت پر شد.")
             self.next_check = self.written + 16 * 1024 * 1024
+        if self.progress is not None:
+            self.progress(self.written, self.size)
         return self.file.write(chunk)
 
     def flush(self):
@@ -138,13 +142,16 @@ async def receive_file(message: Message, bot: Bot, settings: Settings) -> None:
         await message.reply(f"⚠️ حجم فایل بیشتر از سقف {limit_label} برای ساخت لینکه.")
         return
 
-    async def fetch(stream, _status):
+    async def fetch(stream, status):
         info = await bot.get_file(attachment.file_id)
         if not info.file_path:
             raise InvalidFile("تلگرام مسیر دریافت این فایل رو برنگردوند.")
         writer = BoundedWriter(stream, size, settings.file_link_dir)
-        await bot.download_file(info.file_path, destination=writer, seek=False,
-                                timeout=settings.media_download_timeout)
+        async with TransferProgress(status, "⬇️ دریافت فایل از تلگرام", name=attachment.file_name) as progress:
+            writer.progress = progress.update
+            progress.update(0, size)
+            await bot.download_file(info.file_path, destination=writer, seek=False,
+                                    timeout=settings.media_download_timeout)
         if writer.written != size:
             raise InvalidFile("تلگرام فایل رو کامل نفرستاد.")
         return attachment.file_name or ("video.mp4" if message.video else "download"), size
