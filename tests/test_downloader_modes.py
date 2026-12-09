@@ -266,3 +266,37 @@ def test_video_download_requests_platform_cookie_file(monkeypatch, tmp_path) -> 
         dl._download_video_sync("https://youtu.be/abc", tmp_path)
 
     assert seen["platform_key"] == "youtube"
+
+
+def test_instagram_uses_public_username_instead_of_numeric_id(monkeypatch) -> None:
+    _install_info(
+        monkeypatch,
+        {
+            "title": "A reel",
+            "uploader": "Nat Geo",
+            "uploader_id": "2815873",
+            "channel": "natgeo",
+            "formats": [{"vcodec": "h264", "acodec": "aac", "ext": "mp4"}],
+        },
+    )
+
+    info = dl._probe_info_sync("https://www.instagram.com/reel/abc/")
+
+    assert info.uploader_id == "natgeo"
+    assert info.uploader_url == "https://www.instagram.com/natgeo/"
+
+
+def test_instagram_reads_username_from_url_when_metadata_lacks_it(monkeypatch) -> None:
+    _install_info(
+        monkeypatch,
+        {
+            "title": "A reel",
+            "uploader": "Nat Geo",
+            "formats": [{"vcodec": "h264", "acodec": "aac", "ext": "mp4"}],
+        },
+    )
+
+    info = dl._probe_info_sync("https://www.instagram.com/natgeo/p/abc/")
+
+    assert info.uploader_id == "natgeo"
+    assert info.uploader_url == "https://www.instagram.com/natgeo/"

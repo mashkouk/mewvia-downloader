@@ -292,6 +292,23 @@ def is_instagram_video_url(url: str) -> bool:
     return bool(re.search(r"/(reel|reels|tv)/", url))
 
 
+_IG_USERNAME_RE = re.compile(r"[A-Za-z0-9_.]{1,30}")
+_IG_RESERVED_PATHS = frozenset(
+    {"p", "reel", "reels", "tv", "stories", "explore", "accounts", "direct"}
+)
+
+
+def _instagram_username_from_url(url: str) -> str | None:
+    """Extract ``username`` from ``instagram.com/<username>/p/<code>`` links."""
+    parts = [p for p in urlparse(url).path.split("/") if p]
+    if not parts:
+        return None
+    first = parts[0].lstrip("@")
+    if first.lower() in _IG_RESERVED_PATHS or not _IG_USERNAME_RE.fullmatch(first):
+        return None
+    return first
+
+
 def extract_first_url(text: str) -> str | None:
     """Find the first HTTP(S) URL in the message text."""
     if not text:
@@ -627,6 +644,7 @@ def _probe_info_sync(url: str, cookie_file: str | None = None) -> DownloadInfo:
             playlist_items=tuple(tracks),
         )
 
+    source_url = url
     if platform_key == "instagram":
         url = clean_instagram_url(url)
     is_ig_video = platform_key == "instagram" and is_instagram_video_url(url)
@@ -784,6 +802,31 @@ def _probe_info_sync(url: str, cookie_file: str | None = None) -> DownloadInfo:
     uploader = info.get("uploader") or info.get("channel") or info.get("creator")
     uploader_id = str(info.get("uploader_id") or info.get("channel_id") or "").strip() or None
     uploader_url = str(info.get("uploader_url") or info.get("channel_url") or "").strip() or None
+
+    # Instagram reports only a numeric account id as ``uploader_id``; the
+    # public username (which users can actually open) lives in ``channel``.
+    if platform_key == "instagram":
+        ig_user = str(info.get("channel") or "").strip().lstrip("@")
+        if not _IG_USERNAME_RE.fullmatch(ig_user):
+            ig_user = _instagram_username_from_url(source_url) or ""
+        if ig_user:
+            if not uploader_id or uploader_id.isdigit():
+                uploader_id = ig_user
+            if not uploader_url:
+                uploader_url = f"https://www.instagram.com/{ig_user}/"
+    elif platform_key == "tiktok" and uploader_id and not uploader_url:
+        if _IG_USERNAME_RE.fullmatch(uploader_id):
+            uploader_url = f"https://www.tiktok.com/@{uploader_id}"
+    elif platform_key == "twitter" and uploader_id and not uploader_url:
+        if _IG_USERNAME_RE.fullmatch(uploader_id):
+            uploader_url = f"https://x.com/{uploader_id}"
+
+    log.debug(
+        "probe_source_channel",
+        platform=platform_key,
+        uploader_id=uploader_id,
+        uploader_url=uploader_url,
+    )
     thumbnail = info.get("thumbnail") or (
         info["thumbnails"][-1]["url"] if info.get("thumbnails") else None
     )

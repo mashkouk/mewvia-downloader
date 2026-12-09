@@ -1067,6 +1067,8 @@ async def _handle_url_input(
                 "url": url,
                 "platform_key": info.platform_key,
                 "platform_name": info.platform_name,
+                "platform_icon": info.platform_icon,
+                "channel_suffix": _channel_suffix(info),
                 "title": info.title,
                 "uploader": info.uploader,
                 "thumbnail_url": info.thumbnail_url,
