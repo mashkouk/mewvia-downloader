@@ -79,6 +79,8 @@ class TransferProgress:
             body.append(("┠", f"حجم: <code>{human_bytes(done)}</code>"))
             body.append(("┠", "حجم کل: نامشخص"))
         timing = f"زمان: <code>{fa_digits(human_duration(elapsed))}</code>"
+        if not done and elapsed >= 6:
+            body.append(("┠", "⏳ منتظر آماده‌شدن فایل در سرور تلگرام…"))
         if done and elapsed >= 2:
             speed = done / elapsed
             body.append(("┠", f"سرعت: <code>{human_bytes(speed)}/s</code> | {timing}"))
@@ -120,7 +122,9 @@ class TransferProgress:
                         await self.message.edit_text(text)
                 if not getattr(self, "_logged_tick", False):
                     self._logged_tick = True
-                    log.info("progress_tick", percent=self.percent, message_id=self.message.message_id)
+                    done, total = self._counts
+                    log.info("progress_tick", percent=int(done * 100 / total) if total else None,
+                             message_id=self.message.message_id)
                 last = text
             except TelegramRetryAfter as exc:
                 delay = max(delay, exc.retry_after)
