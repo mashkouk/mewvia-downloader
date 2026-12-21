@@ -111,7 +111,9 @@ def _cache_download_bytes(root: Path | None, token: str, total: int, since: floa
     if root is None or not token or total <= 0:
         return None
     best = 0
-    for sub in ("videos", "documents"):
+    # telegram-bot-api downloads into temp/<id> and only renames into
+    # videos/documents when the file is complete.
+    for sub in ("videos", "documents", "temp"):
         try:
             entries = list((root / token / sub).iterdir())
         except OSError:

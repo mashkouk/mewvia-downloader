@@ -93,7 +93,13 @@ def test_cache_download_bytes_uses_fresh_growing_file(tmp_path):
     now = partial.stat().st_mtime
 
     assert _cache_download_bytes(tmp_path, "token", 200, now) == 50
+    temp_dir = tmp_path / "token" / "temp"
+    temp_dir.mkdir()
+    growing = temp_dir / "7"
+    growing.write_bytes(b"x" * 150)
+    assert _cache_download_bytes(tmp_path, "token", 200, now) == 150
     assert _cache_download_bytes(tmp_path, "token", 40, now) is None
     os.utime(partial, (now - 3600, now - 3600))
+    os.utime(growing, (now - 3600, now - 3600))
     assert _cache_download_bytes(tmp_path, "token", 200, now) is None
     assert _cache_download_bytes(None, "token", 200, now) is None
