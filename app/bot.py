@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
+import shutil
 from collections.abc import Awaitable, Callable
+from pathlib import Path
 from typing import Any
 
 from aiogram import BaseMiddleware, Bot, Dispatcher, F, Router
@@ -21,7 +24,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.config import Settings
 from app.core.logging import get_logger
-from app.core.units import human_bytes
+from app.core.units import fa_digits, human_bytes
 from app.db import access
 from app.ui.rich import edit_rich, send_rich, text_blocks
 
@@ -115,6 +118,7 @@ def _home_keyboard(admin: bool, *, bot_api_owner: bool = False) -> InlineKeyboar
     ]
     if admin:
         rows.append([InlineKeyboardButton(text="مدیریت کوکی اینستاگرام", callback_data="igc:list")])
+        rows.append([InlineKeyboardButton(text="🧹 پاکسازی هارد", callback_data="admin:disk")])
     if bot_api_owner:
         rows.append([InlineKeyboardButton(text="⚙️ تنظیمات مالک", callback_data="access:settings")])
     return InlineKeyboardMarkup(inline_keyboard=rows)
@@ -130,6 +134,79 @@ async def _open_text_message(message: Message, text: str, markup: InlineKeyboard
         await edit_rich(message, text_blocks(text), text, markup=markup)
     else:
         await send_rich(message, text_blocks(text), text, markup=markup)
+
+
+def _dir_size_bytes(root: Path) -> int:
+    total = 0
+    stack = [root]
+    while stack:
+        try:
+            entries = list(stack.pop().iterdir())
+        except OSError:
+            continue
+        for entry in entries:
+            try:
+                if entry.is_dir() and not entry.is_symlink():
+                    stack.append(entry)
+                elif entry.is_file() and not entry.is_symlink():
+                    total += entry.stat().st_size
+            except OSError:
+                continue
+    return total
+
+
+def _disk_panel_text(settings: Settings, *, cleaned: tuple[int, int, int] | None = None) -> str:
+    try:
+        usage = shutil.disk_usage(settings.data_dir)
+    except OSError:
+        usage = shutil.disk_usage("/")
+    cache_size = _dir_size_bytes(settings.bot_api_cache_dir) if settings.bot_api_cache_dir else 0
+    lines = [
+        "🧹 <b>پاکسازی هارد</b>",
+        "",
+        f"📦 دیسک: <code>{human_bytes(usage.used)} از {human_bytes(usage.total)}</code> · <code>{human_bytes(usage.free)}</code> آزاد",
+        f"🗂 کش تلگرام: <code>{human_bytes(cache_size)}</code>",
+        f"🔗 لینک‌های موقت: <code>{human_bytes(_dir_size_bytes(settings.file_link_dir))}</code>",
+        f"📥 دانلودهای موقت: <code>{human_bytes(_dir_size_bytes(settings.tmp_dir))}</code>",
+    ]
+    if cleaned is not None:
+        cache_removed, spool_removed, freed = cleaned
+        lines.insert(
+            2,
+            f"✅ پاکسازی شد: <code>{fa_digits(str(cache_removed))}</code> فایل کش · "
+            f"<code>{fa_digits(str(spool_removed))}</code> لینک قدیمی · "
+            f"<code>{human_bytes(freed)}</code> آزاد شد",
+        )
+    return "\n".join(lines)
+
+
+def _disk_keyboard() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="🧹 پاکسازی حالا", callback_data="admin:disk-clean")],
+        [InlineKeyboardButton(text="‹ بازگشت به منو", callback_data="menu:home")],
+    ])
+
+
+def _cleanup_disk(settings: Settings) -> tuple[int, int, int]:
+    """Prune stale Bot API cache (older than 5 min) and expired spool links."""
+    from app.file_links import prune as prune_spool
+    from app.media.bot_api_cache import prune as prune_cache
+
+    cache_root = settings.bot_api_cache_dir
+    spool = settings.file_link_dir
+
+    def spool_file_count() -> int:
+        try:
+            return sum(1 for entry in spool.iterdir() if entry.is_file() and not entry.is_symlink())
+        except OSError:
+            return 0
+
+    before_bytes = (_dir_size_bytes(cache_root) if cache_root else 0) + _dir_size_bytes(spool)
+    before_count = spool_file_count()
+    cache_removed = prune_cache(cache_root, 300) if cache_root else 0
+    prune_spool(spool)
+    after_bytes = (_dir_size_bytes(cache_root) if cache_root else 0) + _dir_size_bytes(spool)
+    return cache_removed, max(0, before_count - spool_file_count()), max(0, before_bytes - after_bytes)
 
 
 def _home_router() -> Router:
@@ -173,6 +250,23 @@ def _home_router() -> Router:
             await _open_text_message(query.message, HOME, _home_keyboard(
                 settings.is_admin(user_id), bot_api_owner=user_id == settings.bot_api_owner_id,
             ))
+
+    @router.callback_query(F.data.in_({"admin:disk", "admin:disk-clean"}))
+    async def disk_admin(query: CallbackQuery, state: FSMContext, settings: Settings) -> None:
+        if not isinstance(query.message, Message) or query.message.chat.type != ChatType.PRIVATE:
+            await query.answer()
+            return
+        if not settings.is_admin(query.from_user.id):
+            await query.answer("این بخش فقط برای ادمین است.", show_alert=True)
+            return
+        await query.answer()
+        await state.clear()
+        if query.data == "admin:disk-clean":
+            cleaned = await asyncio.to_thread(_cleanup_disk, settings)
+            text = _disk_panel_text(settings, cleaned=cleaned)
+        else:
+            text = _disk_panel_text(settings)
+        await _open_text_message(query.message, text, _disk_keyboard())
 
     @router.message(Command("lyrics"), F.chat.type == ChatType.PRIVATE)
     async def lyrics(message: Message, command: CommandObject) -> None:

@@ -11,7 +11,7 @@ from aiogram.methods import DeleteMessage
 from aiogram.exceptions import TelegramBadRequest
 from aiogram.types import Chat, Message, User
 
-from app.bot import _home_keyboard
+from app.bot import _cleanup_disk, _disk_panel_text, _home_keyboard
 from app.config import Settings
 from app.features import bot_api_settings as panel
 
@@ -66,3 +66,45 @@ async def test_secure_entry_removes_message_first_and_never_echoes_secret(tmp_pa
     await panel._receive(message, settings, time.time() + 20)
     assert (tmp_path / panel._CREDENTIAL_FILE).is_file()
     assert all(TEST_HASH not in entry.args[0] for entry in message.answer.await_args_list)
+
+
+def test_admin_home_keyboard_has_disk_cleanup_option():
+    admin_callbacks = {b.callback_data for row in _home_keyboard(True).inline_keyboard for b in row}
+    user_callbacks = {b.callback_data for row in _home_keyboard(False).inline_keyboard for b in row}
+    assert "admin:disk" in admin_callbacks
+    assert "admin:disk" not in user_callbacks
+
+
+def test_disk_cleanup_prunes_old_cache_and_expired_links(tmp_path):
+    cache = tmp_path / "api"
+    videos = cache / "token" / "videos"
+    videos.mkdir(parents=True)
+    old_cached = videos / "file_old.mp4"
+    old_cached.write_bytes(b"old cache payload")
+    fresh_cached = videos / "file_fresh.mp4"
+    fresh_cached.write_bytes(b"fresh")
+    old_time = time.time() - 3600
+    os.utime(old_cached, (old_time, old_time))
+
+    spool = tmp_path / "spool"
+    spool.mkdir()
+    expired_link = spool / ("e" * 43)
+    expired_link.write_bytes(b"expired link payload")
+    os.utime(expired_link, (old_time, old_time))
+    fresh_link = spool / ("f" * 43)
+    fresh_link.write_bytes(b"fresh")
+
+    settings = Settings(
+        data_dir=tmp_path, file_link_dir=spool, telegram_api_cache=str(cache),
+        bot_token="token", _env_file=None,
+    )
+    cache_removed, spool_removed, freed = _cleanup_disk(settings)
+
+    assert cache_removed == 1
+    assert spool_removed == 1
+    assert freed > 0
+    assert not old_cached.exists()
+    assert fresh_cached.exists()
+    assert not expired_link.exists()
+    assert fresh_link.exists()
+    assert "پاکسازی هارد" in _disk_panel_text(settings)
