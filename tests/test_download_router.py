@@ -282,7 +282,11 @@ def test_channel_suffix_links_source_name_without_at_mention():
 
 
 def test_channel_suffix_skips_youtube_channel_ids_and_unsafe_urls():
-    assert r._channel_suffix(_info(uploader_id="UC" + "x" * 22)) == ""
+    suffix = r._channel_suffix(_info(uploader_id="UC" + "x" * 22))
+    assert "Uploader" in suffix
+    assert "UC" not in suffix
+    assert "href" not in suffix
+    assert r._channel_suffix(_info(uploader="", uploader_id="UC" + "x" * 22)) == ""
     info = _info(uploader_id="someone", uploader_url="http://127.0.0.1/private")
     assert "href" not in r._channel_suffix(info)
 
@@ -537,3 +541,59 @@ def test_gallery_caption_plain_has_description_source_and_no_html() -> None:
     assert ent.url == "https://x.com/AmirMojiry"
     raw = caption.encode("utf-16-le")
     assert raw[ent.offset * 2 : (ent.offset + ent.length) * 2].decode("utf-16-le") == "Amir"
+
+
+def test_gallery_caption_plain_skips_numeric_source_id() -> None:
+    caption, _overflow = r._gallery_caption_plain(
+        description="متن پست",
+        platform_icon="📱",
+        uploader="",
+        uploader_id="123456789",
+        uploader_url="",
+        count=2,
+        size=2048,
+        bot_username="leechermashkoukbot",
+    )
+    assert "123456789" not in caption
+    assert "منبع:" not in caption
+    assert r._source_display_name("12345", "natgeo") == "natgeo"
+    assert r._source_display_name("", "123456789") == ""
+
+
+def test_gallery_caption_link_targets_meta_source_not_post_text() -> None:
+    caption, _overflow = r._gallery_caption_plain(
+        description="منبع: Amir در متن خودِ پست آمده است",
+        platform_icon="🐦",
+        uploader="Amir",
+        uploader_id="AmirMojiry",
+        uploader_url="https://x.com/AmirMojiry",
+        count=1,
+        size=1024,
+        bot_username="leechermashkoukbot",
+    )
+    entities = r._caption_link_entities(
+        caption, "Amir", "https://x.com/AmirMojiry"
+    )
+    assert len(entities) == 1
+    ent = entities[0]
+    raw = caption.encode("utf-16-le")
+    assert raw[ent.offset * 2 : (ent.offset + ent.length) * 2].decode("utf-16-le") == "Amir"
+    meta_pos = caption.rfind("منبع: Amir")
+    meta_offset = len(caption[: meta_pos + len("منبع: ")].encode("utf-16-le")) // 2
+    assert ent.offset == meta_offset
+
+
+def test_final_caption_does_not_duplicate_plain_source_name() -> None:
+    caption = r._final_caption(
+        kind="video",
+        title="عنوان",
+        uploader="Amir",
+        platform_icon="🐦",
+        channel_suffix=" · Amir",
+        duration_str="0:10",
+        size=1024,
+        count=None,
+        bot_username="MewviaTestBot",
+    )
+    assert "منبع:</b> Amir" in caption
+    assert "سازنده:" not in caption

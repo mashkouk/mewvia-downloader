@@ -120,41 +120,66 @@ def _is_video_file(path: Path) -> bool:
 _HANDLE_RE = re.compile(r"[A-Za-z0-9_.-]{2,64}")
 
 
+def _valid_source_handle(*candidates: str) -> str:
+    for raw in candidates:
+        handle = str(raw or "").strip().lstrip("@")
+        if not _HANDLE_RE.fullmatch(handle):
+            continue
+        # Numeric ids, YouTube UC… ids and Reddit t2_… ids are not usernames.
+        if handle.isdigit() or handle.startswith("t2_") or (len(handle) == 24 and handle.startswith("UC")):
+            continue
+        return handle
+    return ""
+
+
 def _channel_handle(info: DownloadInfo) -> str:
     """Best-effort username of the source channel/page, e.g. ``@natgeo``."""
     candidates: list[str] = []
     if info.uploader_url:
         candidates.append(urlsplit(info.uploader_url).path.strip("/").rsplit("/", 1)[-1])
     candidates.append(info.uploader_id or "")
-    for raw in candidates:
-        handle = raw.strip().lstrip("@")
-        if not _HANDLE_RE.fullmatch(handle):
-            continue
-        # Numeric ids, YouTube UC… ids and Reddit t2_… ids are not usernames.
-        if handle.isdigit() or handle.startswith("t2_") or (len(handle) == 24 and handle.startswith("UC")):
-            continue
-        return f"@{handle}"
-    return ""
+    handle = _valid_source_handle(*candidates)
+    return f"@{handle}" if handle else ""
 
 
-def _source_display_name(uploader: str | None, handle: str) -> str:
+def _is_plausible_display_name(name: str) -> bool:
+    clean = str(name or "").strip().lstrip("@")
+    if not clean or clean.lower() in ("unknown", "spotify"):
+        return False
+    return not (
+        clean.isdigit()
+        or clean.startswith("t2_")
+        or (len(clean) == 24 and clean.startswith("UC"))
+    )
+
+
+def _source_display_name(uploader: str | None, handle: str = "") -> str:
     """Human-readable source name; never a Telegram-style @mention."""
-    clean = (uploader or "").strip().lstrip("@")
-    if clean and clean.lower() not in ("unknown", "spotify"):
-        return clean[:64]
-    return handle.strip().lstrip("@")[:64]
+    clean = (uploader or "").strip()
+    if _is_plausible_display_name(clean):
+        return clean.lstrip("@")[:64]
+    return _valid_source_handle(handle)[:64]
+
+
+def _source_name_and_url(
+    uploader: str | None,
+    uploader_id: str | None,
+    uploader_url: str | None,
+) -> tuple[str, str]:
+    """Single source rule shared by HTML and plain gallery captions."""
+    url = str(uploader_url or "").strip()
+    safe_url = url if url and is_safe_remote_url(url) else ""
+    url_handle = urlsplit(url).path.strip("/").rsplit("/", 1)[-1] if url else ""
+    handle = _valid_source_handle(url_handle, str(uploader_id or ""))
+    return _source_display_name(uploader, handle), safe_url
 
 
 def _channel_suffix(info: DownloadInfo) -> str:
     """Render `` · Name`` next to the platform name, linking the name to the profile."""
-    handle = _channel_handle(info)
-    if not handle:
-        return ""
-    name = _source_display_name(info.uploader, handle)
+    name, url = _source_name_and_url(info.uploader, info.uploader_id, info.uploader_url)
     if not name:
         return ""
-    url = (info.uploader_url or "").strip()
-    if url and is_safe_remote_url(url):
+    if url:
         return f' · <a href="{html.quote(url)}">{html.quote(name)}</a>'
     return f" · {html.quote(name)}"
 
@@ -224,10 +249,10 @@ def _caption_and_overflow(
     """
     head_icon = {"video": "🎬", "audio": "🎵", "photo": "🖼"}.get(kind, "📥")
     source = _source_line(platform_icon, channel_suffix)
-    anchor_match = re.search(r"<a [^>]*>(.*?)</a>", source)
+    source_match = re.search(r"منبع:</b>\s*(.*)$", source)
     source_name = (
-        html_unescape(re.sub(r"<[^>]+>", "", anchor_match.group(1))).strip()
-        if anchor_match
+        html_unescape(re.sub(r"<[^>]+>", "", source_match.group(1))).strip().lstrip("·").strip()
+        if source_match
         else ""
     )
     footer = (
@@ -244,7 +269,7 @@ def _caption_and_overflow(
         if uploader and uploader.strip() and uploader.strip().lstrip("@").lower() not in (
             "unknown", "spotify", source_name.lower()
         ):
-            lines.append(f"👤 <b>سازنده:</b> {html.quote(uploader.strip()[:64])}")
+            lines.append(f"👤 <b>سازنده:</b> {html.quote(uploader.strip().lstrip('@')[:64])}")
         if kind == "video" and duration_str and duration_str != "—":
             lines.append(f"⏱ <b>مدت:</b> <code>{fa_digits(duration_str)}</code>")
         if count and count > 1:
@@ -282,10 +307,6 @@ def _caption_and_overflow(
     return footer, overflow
 
 
-def _plain_size_caption(size: int) -> str:
-    return f"حجم کل: {human_bytes(size) if size > 0 else 'نامشخص'}"
-
-
 def _caption_link_entities(
     caption: str, name: str, url: str
 ) -> list[MessageEntity]:
@@ -295,8 +316,10 @@ def _caption_link_entities(
     if not clean_name or not clean_url or not is_safe_remote_url(clean_url):
         return []
     marker = f"منبع: {clean_name}"
-    idx = caption.find(marker)
-    pos = idx + len("منبع: ") if idx >= 0 else caption.find(clean_name)
+    # The meta source line follows the post body, so the last match is the
+    # intended one even when the post text itself contains the same phrase.
+    idx = caption.rfind(marker)
+    pos = idx + len("منبع: ") if idx >= 0 else caption.rfind(clean_name)
     if pos < 0:
         return []
     offset = len(caption[:pos].encode("utf-16-le")) // 2
@@ -320,10 +343,7 @@ def _gallery_caption_plain(
 ) -> tuple[str, str]:
     """Plain-text gallery caption (no HTML parse_mode) plus overflow."""
     clean_desc = description.strip()
-    handle = str(uploader_id or "").strip().lstrip("@")
-    source_url = str(uploader_url or "").strip()
-    clean_uploader = uploader.strip().lstrip("@")
-    source_name = _source_display_name(clean_uploader, handle)
+    source_name, _source_url = _source_name_and_url(uploader, uploader_id, uploader_url)
 
     def build(desc_text: str) -> str:
         blocks: list[str] = []
@@ -747,13 +767,15 @@ async def _perform_download(
                     size=upload_size,
                     bot_username=settings.bot_username,
                 )
-                gallery_source_name = _source_display_name(
-                    uploader, str(ctx.get("uploader_id") or "")
+                gallery_source_name, gallery_source_url = _source_name_and_url(
+                    uploader,
+                    str(ctx.get("uploader_id") or ""),
+                    str(ctx.get("uploader_url") or ""),
                 )
                 gallery_entities = _caption_link_entities(
                     gallery_caption,
                     gallery_source_name,
-                    str(ctx.get("uploader_url") or ""),
+                    gallery_source_url,
                 )
                 log.info(
                     "gallery_caption_built",
