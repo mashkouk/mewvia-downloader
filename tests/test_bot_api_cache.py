@@ -5,7 +5,8 @@ from unittest.mock import AsyncMock
 import pytest
 
 from app.config import Settings
-from app.features.file_links import receive_file
+from app.features import file_links as mirror
+from app.features.file_links import _cache_download_percent, _publish_from_cache, receive_file
 from app.media.bot_api_cache import prune
 
 
@@ -61,3 +62,38 @@ async def test_cached_file_is_hardlinked_instead_of_downloaded(tmp_path):
     [published] = spool.iterdir()
     assert published.read_bytes() == payload
     assert published.stat().st_ino == cached.stat().st_ino
+
+
+def test_publish_from_cache_copies_when_hardlink_denied(tmp_path, monkeypatch):
+    cache = tmp_path / "api"
+    payload = b"cached video payload" * 100
+    cached = cache / "token" / "videos" / "file_1.mp4"
+    cached.parent.mkdir(parents=True)
+    cached.write_bytes(payload)
+    spool = tmp_path / "spool"
+    spool.mkdir()
+    target = spool / "part-1"
+
+    def denied(*args, **kwargs):
+        raise PermissionError("protected_hardlinks")
+
+    monkeypatch.setattr(mirror.os, "link", denied)
+    settings = Settings(file_link_dir=spool, telegram_api_cache=str(cache), bot_token="token", _env_file=None)
+
+    assert _publish_from_cache(settings, "videos/file_1.mp4", target, len(payload)) is True
+    assert target.read_bytes() == payload
+    assert target.stat().st_ino != cached.stat().st_ino
+
+
+def test_cache_download_percent_uses_fresh_growing_file(tmp_path):
+    videos = tmp_path / "token" / "videos"
+    videos.mkdir(parents=True)
+    partial = videos / "file_9.mp4"
+    partial.write_bytes(b"x" * 50)
+    now = partial.stat().st_mtime
+
+    assert _cache_download_percent(tmp_path, "token", 200, now) == 25
+    assert _cache_download_percent(tmp_path, "token", 40, now) is None
+    os.utime(partial, (now - 3600, now - 3600))
+    assert _cache_download_percent(tmp_path, "token", 200, now) is None
+    assert _cache_download_percent(None, "token", 200, now) is None

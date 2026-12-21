@@ -10,7 +10,7 @@ from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 from secrets import token_urlsafe
 from stat import S_ISREG
-from time import monotonic
+from time import monotonic, time as wall_time
 from urllib.parse import quote
 
 import aiohttp
@@ -23,7 +23,7 @@ from aiogram.types import (CallbackQuery, CopyTextButton, InlineKeyboardButton, 
 from app.config import Settings
 from app.core.errors import ConversionError
 from app.core.logging import get_logger
-from app.core.units import human_bytes
+from app.core.units import fa_digits, human_bytes
 from app.file_links import TOKEN
 from app.features.direct_transfer import transfer_file
 from app.media.direct_file import DirectFileError, download_direct_file
@@ -106,17 +106,53 @@ class InvalidFile(Exception):
     pass
 
 
+def _cache_download_percent(root: Path | None, token: str, total: int, since: float) -> int | None:
+    """Best-effort percent of the file the local Bot API is still caching."""
+    if root is None or not token or total <= 0:
+        return None
+    best = 0
+    for sub in ("videos", "documents"):
+        try:
+            entries = list((root / token / sub).iterdir())
+        except OSError:
+            continue
+        for entry in entries:
+            try:
+                info = entry.stat()
+            except OSError:
+                continue
+            if not S_ISREG(info.st_mode) or info.st_mtime < since - 2:
+                continue
+            if 0 < info.st_size <= total:
+                best = max(best, info.st_size)
+    return min(99, best * 100 // total) if best else None
+
+
 @asynccontextmanager
-async def _waiting_status(status: Message, text: str):
-    """Keep the status message alive while Telegram prepares a file, showing elapsed seconds."""
+async def _waiting_status(
+    status: Message,
+    text: str,
+    *,
+    total: int | None = None,
+    cache_root: Path | None = None,
+    token: str = "",
+):
+    """Keep the status alive while Telegram prepares a file, showing cache progress."""
     started = monotonic()
+    wall_started = wall_time()
 
     async def tick() -> None:
         while True:
             await asyncio.sleep(4)
+            percent = _cache_download_percent(cache_root, token, total or 0, wall_started)
+            suffix = (
+                f" · {fa_digits(str(percent))}٪"
+                if percent is not None
+                else f" · {int(monotonic() - started)} ثانیه"
+            )
             with suppress(TelegramAPIError, TimeoutError):
                 async with asyncio.timeout(5):
-                    await status.edit_text(f"{text} · {int(monotonic() - started)} ثانیه")
+                    await status.edit_text(f"{text}{suffix}")
 
     task = asyncio.create_task(tick())
     try:
@@ -151,8 +187,8 @@ class BoundedWriter:
         self.file.flush()
 
 
-def _hardlink_cached(settings: Settings, file_path: str, target: Path, size: int) -> bool:
-    """Publish straight from the local Bot API cache when it already holds the file."""
+def _publish_from_cache(settings: Settings, file_path: str, target: Path, size: int) -> bool:
+    """Publish from the local Bot API cache via hardlink, else a fast same-disk copy."""
     root = settings.bot_api_cache_dir
     if root is None or not settings.bot_token or not file_path:
         return False
@@ -165,9 +201,35 @@ def _hardlink_cached(settings: Settings, file_path: str, target: Path, size: int
         return False
     try:
         os.link(cache, target)
+        return True
     except OSError as exc:
+        # protected_hardlinks denies links to Bot-API-owned cache files; fall
+        # through to copy_file_range instead of re-downloading over HTTP.
         log.debug("file_link_hardlink_failed", error=str(exc))
+    try:
+        src_fd = os.open(cache, os.O_RDONLY)
+    except OSError:
         return False
+    try:
+        dst_fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    except OSError:
+        os.close(src_fd)
+        return False
+    try:
+        remaining = size
+        while remaining > 0:
+            copied = os.copy_file_range(src_fd, dst_fd, remaining)
+            if copied <= 0:
+                raise OSError("short cache copy")
+            remaining -= copied
+    except (OSError, AttributeError) as exc:
+        log.debug("file_link_cache_copy_failed", error=str(exc))
+        os.close(src_fd)
+        os.close(dst_fd)
+        target.unlink(missing_ok=True)
+        return False
+    os.close(src_fd)
+    os.close(dst_fd)
     return True
 
 
@@ -199,13 +261,16 @@ async def receive_file(message: Message, bot: Bot, settings: Settings) -> None:
 
     async def fetch(target: Path, status):
         started = monotonic()
-        async with _waiting_status(status, "⏳ در انتظار تحویل فایل از تلگرام"):
+        async with _waiting_status(
+            status, "⏳ در انتظار تحویل فایل از تلگرام",
+            total=size, cache_root=settings.bot_api_cache_dir, token=settings.bot_token,
+        ):
             info = await bot.get_file(attachment.file_id)
         if not info.file_path:
             raise InvalidFile("تلگرام مسیر دریافت این فایل را برنگرداند.")
         log.info("file_link_get_file", seconds=round(monotonic() - started, 2), size=size)
-        if _hardlink_cached(settings, info.file_path, target, size):
-            log.info("file_link_hardlinked", bytes=size, seconds=round(monotonic() - started, 2))
+        if _publish_from_cache(settings, info.file_path, target, size):
+            log.info("file_link_from_cache", bytes=size, seconds=round(monotonic() - started, 2))
             return name, size
         with target.open("xb") as stream:
             writer = BoundedWriter(stream, size, settings.file_link_dir)
