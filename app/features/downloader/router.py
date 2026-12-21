@@ -814,9 +814,9 @@ async def _perform_download(
                         chunk = gallery_files[chunk_idx : chunk_idx + 10]
                         media_group: list[Any] = []
                         for i, p in enumerate(chunk):
-                            cap = _plain_size_caption(gallery_sizes[p])
+                            cap: str | None = None
                             if chunk_idx == 0 and i == 0:
-                                cap = f"{cap}\n\n{gallery_caption}"[:1024]
+                                cap = f"{_plain_size_caption(gallery_sizes[p])}\n\n{gallery_caption}"[:1024]
                             if _is_video_file(p):
                                 v_w = None
                                 v_h = None
@@ -859,7 +859,7 @@ async def _perform_download(
                                 await bot.send_video(
                                     chat_id=chat_id,
                                     video=FSInputFile(single_item),
-                                    caption=_plain_size_caption(gallery_sizes[single_item]),
+                                    caption=gallery_caption[:1024] if chunk_idx == 0 else None,
                                     parse_mode=None,
                                     width=v_w,
                                     height=v_h,
@@ -875,7 +875,7 @@ async def _perform_download(
                                 await bot.send_photo(
                                     chat_id=chat_id,
                                     photo=FSInputFile(single_item),
-                                    caption=_plain_size_caption(gallery_sizes[single_item]),
+                                    caption=gallery_caption[:1024] if chunk_idx == 0 else None,
                                     parse_mode=None,
                                     reply_to_message_id=reply_to_id,
                                 )
