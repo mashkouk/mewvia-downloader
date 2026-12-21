@@ -500,3 +500,24 @@ async def test_send_caption_overflow_splits_long_text() -> None:
     assert all(item["parse_mode"] is None for item in sent)
     assert all(item["chat_id"] == 7 and item["reply_to_message_id"] == 55 for item in sent)
     assert all(len(item["text"]) <= 4096 for item in sent)
+
+
+def test_gallery_caption_plain_has_description_source_and_no_html() -> None:
+    caption, overflow = r._gallery_caption_plain(
+        description="متن کامل توییت",
+        platform_icon="🐦",
+        uploader="Amir",
+        uploader_id="AmirMojiry",
+        uploader_url="https://x.com/AmirMojiry",
+        count=3,
+        size=356016,
+        bot_username="leechermashkoukbot",
+    )
+    assert overflow == ""
+    assert "🖼 متن کامل توییت" in caption
+    assert "@AmirMojiry" in caption
+    assert "https://x.com/AmirMojiry" in caption
+    assert "سازنده: Amir" in caption
+    assert "تعداد: ۳ فایل" in caption
+    assert "@leechermashkoukbot" in caption
+    assert "<" not in caption

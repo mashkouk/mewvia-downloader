@@ -265,6 +265,69 @@ def _caption_and_overflow(
     return footer, overflow
 
 
+def _plain_size_caption(size: int) -> str:
+    return f"حجم کل: {human_bytes(size) if size > 0 else 'نامشخص'}"
+
+
+def _gallery_caption_plain(
+    *,
+    description: str,
+    platform_icon: str,
+    uploader: str,
+    uploader_id: str,
+    uploader_url: str,
+    count: int,
+    size: int,
+    bot_username: str,
+    reserve: int = 0,
+) -> tuple[str, str]:
+    """Plain-text gallery caption (no HTML parse_mode) plus overflow."""
+    clean_desc = description.strip()
+    handle = str(uploader_id or "").strip().lstrip("@")
+    source_url = str(uploader_url or "").strip()
+    clean_uploader = uploader.strip()
+
+    def build(desc_text: str) -> str:
+        blocks: list[str] = []
+        if desc_text:
+            blocks.append(f"🖼 {desc_text}")
+        meta: list[str] = []
+        if handle or source_url:
+            source_parts = []
+            if handle:
+                source_parts.append(f"@{handle}")
+            if source_url:
+                source_parts.append(source_url)
+            meta.append(f"{platform_icon} منبع: " + " · ".join(source_parts))
+        if clean_uploader and clean_uploader.lower() != "unknown" and clean_uploader.lstrip("@") != handle:
+            meta.append(f"👤 سازنده: {clean_uploader}")
+        if count:
+            meta.append(f"🗂 تعداد: {fa_digits(str(count))} فایل")
+        meta.append(f"📦 حجم کل: {human_bytes(size)}")
+        blocks.append("\n".join(meta))
+        if bot_username:
+            blocks.append(f"🐾 دانلود با @{bot_username}")
+        return "\n\n".join(blocks)
+
+    budget = 1024 - max(0, reserve)
+    full = build(clean_desc)
+    if len(full) <= budget:
+        return full, ""
+    meta_only = build("")
+    prefix_len = len("🖼 ") + 2 if meta_only else len("🖼 ")
+    room = max(0, budget - len(meta_only) - prefix_len - 1)
+    if clean_desc and room > 0:
+        cut = clean_desc[:room].rstrip() + "…"
+        while cut and len(build(cut)) > budget:
+            cut = cut[:-1].rstrip()
+            if cut.endswith("…"):
+                cut = cut[:-1].rstrip() + "…"
+        if cut and cut != "…":
+            used = len(cut) - 1 if cut.endswith("…") else len(cut)
+            return build(cut), clean_desc[used:].strip()
+    return meta_only[:budget], clean_desc
+
+
 def _final_caption(**kwargs: Any) -> str:
     """Return only the caption text (see :func:`_caption_and_overflow`)."""
     return _caption_and_overflow(**kwargs)[0]
@@ -643,19 +706,17 @@ async def _perform_download(
                 upload_size = sum(gallery_sizes[f] for f in gallery_files)
                 for path in gallery_files:
                     await admit_transfer(gallery_sizes[path])
-                gallery_caption, gallery_overflow = _caption_and_overflow(
-                    kind="photo",
-                    title=title,
-                    uploader=uploader,
-                    platform_icon=platform_icon,
-                    channel_suffix=channel_suffix,
-                    duration_str=duration_str,
-                    size=upload_size,
-                    count=len(gallery_files),
-                    bot_username=settings.bot_username,
+                gallery_caption, gallery_overflow = _gallery_caption_plain(
                     description=description,
+                    platform_icon=platform_icon,
+                    uploader=uploader,
+                    uploader_id=str(ctx.get("uploader_id") or ""),
+                    uploader_url=str(ctx.get("uploader_url") or ""),
+                    count=len(gallery_files),
+                    size=upload_size,
+                    bot_username=settings.bot_username,
                     reserve=(
-                        len(size_caption(gallery_sizes[gallery_files[0]])) + 2
+                        len(_plain_size_caption(gallery_sizes[gallery_files[0]])) + 2
                         if len(gallery_files) > 1
                         else 0
                     ),
@@ -700,6 +761,7 @@ async def _perform_download(
                             chat_id=chat_id,
                             video=FSInputFile(single_file),
                             caption=gallery_caption[:1024],
+                            parse_mode=None,
                             width=v_w,
                             height=v_h,
                             duration=v_dur,
@@ -724,6 +786,7 @@ async def _perform_download(
                             chat_id=chat_id,
                             photo=FSInputFile(single_file),
                             caption=gallery_caption[:1024],
+                            parse_mode=None,
                             reply_to_message_id=reply_to_id,
                             reply_markup=photo_kb.as_markup(),
                         )
@@ -751,7 +814,7 @@ async def _perform_download(
                         chunk = gallery_files[chunk_idx : chunk_idx + 10]
                         media_group: list[Any] = []
                         for i, p in enumerate(chunk):
-                            cap = size_caption(gallery_sizes[p])
+                            cap = _plain_size_caption(gallery_sizes[p])
                             if chunk_idx == 0 and i == 0:
                                 cap = f"{cap}\n\n{gallery_caption}"[:1024]
                             if _is_video_file(p):
@@ -769,6 +832,7 @@ async def _perform_download(
                                     InputMediaVideo(
                                         media=FSInputFile(p),
                                         caption=cap,
+                                        parse_mode=None,
                                         width=v_w,
                                         height=v_h,
                                         duration=v_dur,
@@ -777,7 +841,7 @@ async def _perform_download(
                                 )
                             else:
                                 media_group.append(
-                                    InputMediaPhoto(media=FSInputFile(p), caption=cap)
+                                    InputMediaPhoto(media=FSInputFile(p), caption=cap, parse_mode=None)
                                 )
                         if len(media_group) == 1:
                             single_item = chunk[0]
@@ -795,7 +859,8 @@ async def _perform_download(
                                 await bot.send_video(
                                     chat_id=chat_id,
                                     video=FSInputFile(single_item),
-                                    caption=size_caption(gallery_sizes[single_item]),
+                                    caption=_plain_size_caption(gallery_sizes[single_item]),
+                                    parse_mode=None,
                                     width=v_w,
                                     height=v_h,
                                     duration=v_dur,
@@ -810,7 +875,8 @@ async def _perform_download(
                                 await bot.send_photo(
                                     chat_id=chat_id,
                                     photo=FSInputFile(single_item),
-                                    caption=size_caption(gallery_sizes[single_item]),
+                                    caption=_plain_size_caption(gallery_sizes[single_item]),
+                                    parse_mode=None,
                                     reply_to_message_id=reply_to_id,
                                 )
                         else:
@@ -1283,6 +1349,8 @@ async def _handle_url_input(
                 "channel_suffix": _channel_suffix(info),
                 "title": info.title,
                 "uploader": info.uploader,
+                "uploader_id": info.uploader_id,
+                "uploader_url": info.uploader_url,
                 "description": info.description,
                 "thumbnail_url": info.thumbnail_url,
                 "duration_str": info.duration_str,
@@ -1490,6 +1558,8 @@ async def _handle_url_input(
         "channel_suffix": channel_suffix,
         "title": info.title,
         "uploader": info.uploader,
+        "uploader_id": info.uploader_id,
+        "uploader_url": info.uploader_url,
         "description": info.description,
         "thumbnail_url": info.thumbnail_url,
         "duration_str": info.duration_str,
