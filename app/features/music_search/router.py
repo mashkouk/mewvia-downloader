@@ -532,8 +532,7 @@ async def select_and_download_track(
                 f"{size_caption(file_size)}\n"
                 f"{registry.text(p_slot)} <b>{html.quote(track.title)}</b>\n"
                 f"{registry.text('user')} <b>خواننده:</b> {html.quote(track.artist)}\n"
-                f"{registry.text('clock')} <b>مدت زمان:</b> <code>{dur_val}</code>\n\n"
-                f"دانلود شده با @{settings.bot_username} {registry.text('paw')}"
+                f"{registry.text('clock')} <b>مدت زمان:</b> <code>{dur_val}</code>"
             )
 
             sent_audio = await bot.send_audio(

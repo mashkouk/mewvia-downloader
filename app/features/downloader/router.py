@@ -254,11 +254,6 @@ def _caption_and_overflow(
         if source_match
         else ""
     )
-    footer = (
-        f'🐾 دانلود با <a href="https://t.me/{html.quote(bot_username)}">'
-        f"@{html.quote(bot_username)}</a>"
-    )
-
     def build(body: str) -> str:
         lines: list[str] = []
         if body:
@@ -276,8 +271,7 @@ def _caption_and_overflow(
         if size is not None:
             label = "حجم کل" if count and count > 1 else "حجم"
             lines.append(f"📦 <b>{label}:</b> <code>{human_bytes(size)}</code>")
-        caption = "\n".join(lines)
-        return f"{caption}\n\n{footer}" if caption else footer
+        return "\n".join(lines)
 
     budget = 1024 - max(0, reserve)
     clean_desc = description.strip()
@@ -303,7 +297,7 @@ def _caption_and_overflow(
         caption = build(body)
         if len(caption) <= budget:
             return caption, overflow
-    return footer, overflow
+    return "", overflow
 
 
 def _caption_link_entities(
@@ -355,8 +349,6 @@ def _gallery_caption_plain(
             meta.append(f"🗂 تعداد: {fa_digits(str(count))} فایل")
         meta.append(f"📦 حجم کل: {human_bytes(size)}")
         blocks.append("\n".join(meta))
-        if bot_username:
-            blocks.append(f"🐾 دانلود با @{bot_username}")
         return "\n\n".join(blocks)
 
     budget = 1024 - max(0, reserve)
@@ -1011,8 +1003,7 @@ async def _perform_download(
                 caption = (
                     f"{size_caption(file_size)}\n"
                     f"{registry.text('spotify')} <b>{html.quote(title)}</b>\n"
-                    f"{registry.text('user')} <b>خواننده:</b> {html.quote(str(uploader))}\n\n"
-                    f"دانلود شده با @{settings.bot_username} {registry.text('paw')}"
+                    f"{registry.text('user')} <b>خواننده:</b> {html.quote(str(uploader))}"
                 )
                 audio_kb = await music_keyboard(chat_id, user_id, "audio", title=title, artist=str(uploader), lyrics=lyrics or "")
                 await _edit_status(status_msg, f"<b>⬆️ ارسال آهنگ</b>\n<code>{render_activity_bar()}</code>\nدر حال ارسال به تلگرام…")
@@ -1265,8 +1256,7 @@ async def _perform_download(
                         f"{registry.text('zip')} <b>آلبوم کامل: {html.quote(title)}</b>\n\n"
                         f"{registry.text('bullet')} تعداد: "
                         f"<code>{fa_digits(str(sent_count))}</code> ترک\n"
-                        f"{registry.text('file')} حجم: <code>{human_bytes(zip_size)}</code>\n\n"
-                        f"دانلود شده با @{settings.bot_username} {registry.text('paw')}"
+                        f"{registry.text('file')} حجم: <code>{human_bytes(zip_size)}</code>"
                     )
                     await bot.send_document(
                         chat_id=chat_id,

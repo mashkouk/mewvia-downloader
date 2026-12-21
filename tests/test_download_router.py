@@ -384,7 +384,8 @@ def test_final_caption_has_title_source_and_size() -> None:
     assert 'href="https://www.instagram.com/natgeo/"' in caption
     assert "Nat Geo" in caption
     assert "حجم:" in caption
-    assert 'href="https://t.me/MewviaTestBot"' in caption
+    assert "t.me/MewviaTestBot" not in caption
+    assert "دانلود با" not in caption
 
 
 def test_final_caption_omits_source_when_unknown() -> None:
@@ -530,7 +531,8 @@ def test_gallery_caption_plain_has_description_source_and_no_html() -> None:
     assert "https://x.com/AmirMojiry" not in caption
     assert "سازنده:" not in caption
     assert "تعداد: ۳ فایل" in caption
-    assert "@leechermashkoukbot" in caption
+    assert "@leechermashkoukbot" not in caption
+    assert "دانلود با" not in caption
     assert "<" not in caption
     entities = r._caption_link_entities(
         caption, "Amir", "https://x.com/AmirMojiry"

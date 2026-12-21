@@ -293,8 +293,6 @@ async def download_shazam_track(
             if track.album:
                 caption += f"{registry.text('album')} <b>آلبوم:</b> {html.quote(track.album)}\n"
 
-            caption += f"\nدانلود شده با @{settings.bot_username} {registry.text('paw')}"
-
             sent_audio = await bot.send_audio(
                 chat_id=chat_id,
                 audio=FSInputFile(downloaded_file),

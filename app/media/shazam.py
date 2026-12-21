@@ -192,7 +192,6 @@ def format_shazam_caption(track: ShazamTrack, registry: EmojiRegistry, bot_usern
     if track.genres:
         lines.append(f"{registry.text('genre')} <b>سبک:</b> {html.quote(', '.join(track.genres))}")
 
-    lines.append(f"\nشناسایی شده با @{bot_username} {registry.text('paw')}")
     return "\n".join(lines)
 
 
