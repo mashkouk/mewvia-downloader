@@ -37,6 +37,10 @@ PREMIUM_FLAG = "premium_emoji_enabled"
 #: Shown when a slot name does not exist at all — visible, not silent.
 MISSING = "❓"
 
+#: Built-in fallbacks for slots every deployment needs, even when the
+#: emoji_slots table has never been seeded (e.g. the standalone DB).
+_DEFAULT_FALLBACKS = {"back": "↩️"}
+
 #: Substrings Telegram uses when it refuses a custom emoji. Matched case-insensitively.
 #:
 #: `DOCUMENT_INVALID` is in the list because that is what the live API actually
@@ -138,7 +142,7 @@ class EmojiRegistry:
     def fallback(self, slot: str) -> str:
         """Unicode emoji for a slot. Never raises."""
         entry = self._local.get(slot)
-        return entry[1] if entry else MISSING
+        return entry[1] if entry else _DEFAULT_FALLBACKS.get(slot, MISSING)
 
     def fallback_for_id(self, custom_emoji_id: str) -> str | None:
         """Reverse lookup: premium id -> unicode fallback.

@@ -120,6 +120,18 @@ def _home_keyboard(admin: bool, *, bot_api_owner: bool = False) -> InlineKeyboar
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
+async def _open_text_message(message: Message, text: str, markup: InlineKeyboardMarkup) -> None:
+    """Show a text screen from a tapped message.
+
+    Media messages (photo/video/audio with a caption) have no text to edit,
+    so the screen is sent as a fresh message instead of failing in place.
+    """
+    if message.text:
+        await edit_rich(message, text_blocks(text), text, markup=markup)
+    else:
+        await send_rich(message, text_blocks(text), text, markup=markup)
+
+
 def _home_router() -> Router:
     from app.callbacks.nav import MenuCB
     from app.media.lyrics import build_full_lyrics_message, fetch_lyrics
@@ -140,7 +152,7 @@ def _home_router() -> Router:
             "home:music": "<b>🎙 متن و تشخیص آهنگ</b>\n\nاسم آهنگ رو نمی‌دونی؟ روی صدا یا ویدیو ریپلای کن و /shazam رو بفرست.\nبرای پیدا کردن متن آهنگ: <code>/lyrics نام خواننده | نام آهنگ</code>",
         }
         text = guides[query.data]
-        await edit_rich(query.message, text_blocks(text), text, markup=InlineKeyboardMarkup(inline_keyboard=[[
+        await _open_text_message(query.message, text, InlineKeyboardMarkup(inline_keyboard=[[
             InlineKeyboardButton(text="‹ بازگشت به منو", callback_data=MenuCB(target="home").pack()),
         ]]))
 
@@ -158,7 +170,7 @@ def _home_router() -> Router:
         await state.clear()
         if isinstance(query.message, Message) and query.message.chat.type == ChatType.PRIVATE:
             user_id = query.from_user.id
-            await edit_rich(query.message, text_blocks(HOME), HOME, markup=_home_keyboard(
+            await _open_text_message(query.message, HOME, _home_keyboard(
                 settings.is_admin(user_id), bot_api_owner=user_id == settings.bot_api_owner_id,
             ))
 

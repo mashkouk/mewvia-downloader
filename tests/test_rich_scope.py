@@ -5,8 +5,13 @@ import pytest
 from aiogram.methods import EditMessageText, SendMessage
 from aiogram.types import Chat, Message
 
-from app.bot import build_bot
+from types import SimpleNamespace
+
+import app.bot as bot_module
+from app.bot import _open_text_message, build_bot
 from app.config import Settings
+from app.features.downloader.action_keyboards import build_photo_actions_kb
+from app.ui.emoji import EmojiRegistry
 from app.ui.progress import ProgressController
 from app.ui.rich import edit_rich, send_rich, text_blocks
 
@@ -31,3 +36,37 @@ async def test_all_release_messages_use_standard_methods(monkeypatch, chat_id, c
     await controller.edit_progress_rich(text)
     methods = [call.args[0] for call in invoke.await_args_list]
     assert [type(method) for method in methods] == [SendMessage, EditMessageText, EditMessageText]
+
+
+def test_back_emoji_slot_has_builtin_fallback() -> None:
+    registry = EmojiRegistry()
+    assert registry.fallback("back") == "↩️"
+    assert registry.fallback("no_such_slot") == "❓"
+
+
+def test_photo_media_back_button_label_and_callback() -> None:
+    markup = build_photo_actions_kb(EmojiRegistry()).as_markup()
+    button = markup.inline_keyboard[0][0]
+    assert button.text == "↩️ بازگشت"
+    assert button.callback_data == "menu:root"
+
+
+@pytest.mark.asyncio
+async def test_open_text_message_sends_fresh_message_for_media(monkeypatch) -> None:
+    edit = AsyncMock()
+    send = AsyncMock()
+    monkeypatch.setattr(bot_module, "edit_rich", edit)
+    monkeypatch.setattr(bot_module, "send_rich", send)
+    markup = object()
+
+    await _open_text_message(SimpleNamespace(text=None, caption="عکس"), "home", markup)  # type: ignore[arg-type]
+    send.assert_awaited_once()
+    edit.assert_not_awaited()
+    assert send.await_args.args[2] == "home"
+    assert send.await_args.kwargs["markup"] is markup
+
+    edit.reset_mock()
+    send.reset_mock()
+    await _open_text_message(SimpleNamespace(text="قدیمی"), "home", markup)  # type: ignore[arg-type]
+    edit.assert_awaited_once()
+    send.assert_not_awaited()
