@@ -308,6 +308,83 @@ async def _send_caption_overflow(
         log.warning("caption_overflow_send_failed", error=str(exc)[:200])
 
 
+def _gallery_post_text(
+    *,
+    description: str,
+    platform_icon: str,
+    uploader: str,
+    uploader_id: str,
+    uploader_url: str,
+    count: int,
+    size: int,
+    bot_username: str,
+) -> str:
+    """Full plain-text post delivered right under a photo gallery.
+
+    Sent as its own message (instead of a media caption) so the complete post
+    text is always visible, is not cut at Telegram's 1024-char caption limit,
+    and does not depend on client rendering of album captions.
+    """
+    blocks: list[str] = []
+    desc = description.strip()
+    if desc:
+        blocks.append(f"{platform_icon} {desc}")
+
+    meta: list[str] = []
+    handle = str(uploader_id or "").strip().lstrip("@")
+    source_url = str(uploader_url or "").strip()
+    if handle or source_url:
+        parts = []
+        if handle:
+            parts.append(f"@{handle}")
+        if source_url:
+            parts.append(source_url)
+        meta.append(f"{platform_icon} منبع: " + " · ".join(parts))
+    clean_uploader = uploader.strip()
+    if clean_uploader and clean_uploader.lower() != "unknown" and clean_uploader.lstrip("@") != handle:
+        meta.append(f"👤 سازنده: {clean_uploader}")
+    if count:
+        meta.append(f"🗂 تعداد: {fa_digits(str(count))} فایل")
+    meta.append(f"📦 حجم کل: {human_bytes(size)}")
+    blocks.append("\n".join(meta))
+    if bot_username:
+        blocks.append(f"🐾 دانلود با @{bot_username}")
+    return "\n\n".join(blocks)
+
+
+async def _send_post_text(
+    bot: Bot,
+    *,
+    chat_id: int,
+    text: str,
+    reply_to_message_id: int | None = None,
+) -> None:
+    """Send a plain-text post body, splitting only when above 4096 chars."""
+    remaining = text.strip()
+    if not remaining:
+        return
+    first = True
+    try:
+        while remaining:
+            if len(remaining) <= 4000:
+                chunk, remaining = remaining, ""
+            else:
+                raw = remaining[:4000]
+                cut = max(raw.rfind("\n"), raw.rfind(" "))
+                if cut < 2000:
+                    cut = 4000
+                chunk, remaining = remaining[:cut].rstrip(), remaining[cut:].lstrip()
+            await bot.send_message(
+                chat_id=chat_id,
+                text=chunk,
+                parse_mode=None,
+                reply_to_message_id=reply_to_message_id if first else None,
+            )
+            first = False
+    except Exception as exc:
+        log.warning("gallery_post_text_send_failed", error=str(exc)[:200])
+
+
 async def _edit_status(status_msg: ProgressController | Message | None, text: str) -> bool:
     """Edit the status message, tolerating deleted/uneditable messages."""
     if status_msg is None:
@@ -643,31 +720,24 @@ async def _perform_download(
                 upload_size = sum(gallery_sizes[f] for f in gallery_files)
                 for path in gallery_files:
                     await admit_transfer(gallery_sizes[path])
-                gallery_caption, gallery_overflow = _caption_and_overflow(
-                    kind="photo",
-                    title=title,
-                    uploader=uploader,
-                    platform_icon=platform_icon,
-                    channel_suffix=channel_suffix,
-                    duration_str=duration_str,
-                    size=upload_size,
-                    count=len(gallery_files),
-                    bot_username=settings.bot_username,
+                gallery_text = _gallery_post_text(
                     description=description,
-                    reserve=(
-                        len(size_caption(gallery_sizes[gallery_files[0]])) + 2
-                        if len(gallery_files) > 1
-                        else 0
-                    ),
+                    platform_icon=platform_icon,
+                    uploader=uploader,
+                    uploader_id=str(ctx.get("uploader_id") or ""),
+                    uploader_url=str(ctx.get("uploader_url") or ""),
+                    count=len(gallery_files),
+                    size=upload_size,
+                    bot_username=settings.bot_username,
                 )
                 log.info(
-                    "gallery_caption_built",
+                    "gallery_post_text_built",
                     files=len(gallery_files),
                     description_len=len(description),
-                    caption_len=len(gallery_caption),
-                    overflow_len=len(gallery_overflow),
+                    text_len=len(gallery_text),
                 )
                 total = len(gallery_files)
+                gallery_first_message_id: int | None = None
 
                 async def show_gallery_upload(done: int) -> None:
                     sent_size = sum(gallery_sizes[f] for f in gallery_files[:done])
@@ -699,7 +769,7 @@ async def _perform_download(
                         sent_v = await bot.send_video(
                             chat_id=chat_id,
                             video=FSInputFile(single_file),
-                            caption=gallery_caption[:1024],
+                            caption=size_caption(gallery_sizes[single_file]),
                             width=v_w,
                             height=v_h,
                             duration=v_dur,
@@ -707,6 +777,7 @@ async def _perform_download(
                             reply_to_message_id=reply_to_id,
                             reply_markup=video_kb,
                         )
+                        gallery_first_message_id = sent_v.message_id if sent_v else None
                         if sent_v and sent_v.video:
                             await store_panel(
                                 chat_id=chat_id,
@@ -723,10 +794,11 @@ async def _perform_download(
                         sent_p = await bot.send_photo(
                             chat_id=chat_id,
                             photo=FSInputFile(single_file),
-                            caption=gallery_caption[:1024],
+                            caption=size_caption(gallery_sizes[single_file]),
                             reply_to_message_id=reply_to_id,
                             reply_markup=photo_kb.as_markup(),
                         )
+                        gallery_first_message_id = sent_p.message_id if sent_p else None
                         if sent_p and sent_p.photo:
                             await store_panel(
                                 chat_id=chat_id,
@@ -738,13 +810,12 @@ async def _perform_download(
                                 file_id=sent_p.photo[-1].file_id,
                                 file_size=sent_p.photo[-1].file_size or 0,
                             )
-                    if gallery_overflow:
-                        await _send_caption_overflow(
-                            bot,
-                            chat_id=chat_id,
-                            text=gallery_overflow,
-                            reply_to_message_id=reply_to_id,
-                        )
+                    await _send_post_text(
+                        bot,
+                        chat_id=chat_id,
+                        text=gallery_text,
+                        reply_to_message_id=gallery_first_message_id or reply_to_id,
+                    )
                 else:
                     for chunk_idx in range(0, len(gallery_files), 10):
                         await show_gallery_upload(chunk_idx)
@@ -752,8 +823,6 @@ async def _perform_download(
                         media_group: list[Any] = []
                         for i, p in enumerate(chunk):
                             cap = size_caption(gallery_sizes[p])
-                            if chunk_idx == 0 and i == 0:
-                                cap = f"{cap}\n\n{gallery_caption}"[:1024]
                             if _is_video_file(p):
                                 v_w = None
                                 v_h = None
@@ -792,7 +861,7 @@ async def _perform_download(
                                     v_dur = int(v_info.duration) if v_info.duration > 0 else None
                                 except Exception:
                                     pass
-                                await bot.send_video(
+                                sent_msg = await bot.send_video(
                                     chat_id=chat_id,
                                     video=FSInputFile(single_item),
                                     caption=size_caption(gallery_sizes[single_item]),
@@ -806,19 +875,25 @@ async def _perform_download(
                                         preview=await prepare_preview(single_item, work_dir, settings),
                                     ),
                                 )
+                                if chunk_idx == 0 and sent_msg is not None:
+                                    gallery_first_message_id = sent_msg.message_id
                             else:
-                                await bot.send_photo(
+                                sent_msg = await bot.send_photo(
                                     chat_id=chat_id,
                                     photo=FSInputFile(single_item),
                                     caption=size_caption(gallery_sizes[single_item]),
                                     reply_to_message_id=reply_to_id,
                                 )
+                                if chunk_idx == 0 and sent_msg is not None:
+                                    gallery_first_message_id = sent_msg.message_id
                         else:
                             album = await bot.send_media_group(
                                 chat_id=chat_id,
                                 media=media_group,
                                 reply_to_message_id=reply_to_id,
                             )
+                            if chunk_idx == 0 and album:
+                                gallery_first_message_id = album[0].message_id
                             # sendMediaGroup does not accept inline keyboards.
                             # The companion message keeps the album intact and addresses each video.
                             if album:
@@ -839,14 +914,13 @@ async def _perform_download(
                                         )
                                     except Exception as exc:
                                         log.warning("gallery_music_keyboard_failed", error_type=type(exc).__name__)
-                        if chunk_idx == 0 and gallery_overflow:
-                            await _send_caption_overflow(
-                                bot,
-                                chat_id=chat_id,
-                                text=gallery_overflow,
-                                reply_to_message_id=reply_to_id,
-                            )
                         await asyncio.sleep(0.3)
+                    await _send_post_text(
+                        bot,
+                        chat_id=chat_id,
+                        text=gallery_text,
+                        reply_to_message_id=gallery_first_message_id or reply_to_id,
+                    )
 
             elif action == "spotify_track":
                 uploader = ctx.get("uploader") or "Spotify"
@@ -1283,6 +1357,8 @@ async def _handle_url_input(
                 "channel_suffix": _channel_suffix(info),
                 "title": info.title,
                 "uploader": info.uploader,
+                "uploader_id": info.uploader_id,
+                "uploader_url": info.uploader_url,
                 "description": info.description,
                 "thumbnail_url": info.thumbnail_url,
                 "duration_str": info.duration_str,
@@ -1490,6 +1566,8 @@ async def _handle_url_input(
         "channel_suffix": channel_suffix,
         "title": info.title,
         "uploader": info.uploader,
+        "uploader_id": info.uploader_id,
+        "uploader_url": info.uploader_url,
         "description": info.description,
         "thumbnail_url": info.thumbnail_url,
         "duration_str": info.duration_str,
