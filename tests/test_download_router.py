@@ -269,10 +269,15 @@ async def test_url_filter_private_chat_accepts_public_generic_link() -> None:
     assert result == {"extracted_url": "https://example.com/page"}
 
 
-def test_channel_suffix_links_source_handle():
-    info = _info(uploader_id="natgeo", uploader_url="https://www.instagram.com/natgeo/")
+def test_channel_suffix_links_source_name_without_at_mention():
+    info = _info(
+        uploader="Nat Geo",
+        uploader_id="natgeo",
+        uploader_url="https://www.instagram.com/natgeo/",
+    )
     suffix = r._channel_suffix(info)
-    assert "@natgeo" in suffix
+    assert "Nat Geo" in suffix
+    assert "@natgeo" not in suffix
     assert 'href="https://www.instagram.com/natgeo/"' in suffix
 
 
@@ -287,7 +292,8 @@ async def test_download_context_carries_source_channel(monkeypatch) -> None:
     info = _info(uploader_id="natgeo", uploader_url="https://www.instagram.com/natgeo/")
     performed, _ = await _run_handle_url(monkeypatch, info)
     suffix = performed[0]["ctx"]["channel_suffix"]
-    assert "@natgeo" in suffix
+    assert "Uploader" in suffix
+    assert "@natgeo" not in suffix
     assert "instagram.com/natgeo" in suffix
 
 
@@ -515,9 +521,19 @@ def test_gallery_caption_plain_has_description_source_and_no_html() -> None:
     )
     assert overflow == ""
     assert "🖼 متن کامل توییت" in caption
-    assert "@AmirMojiry" in caption
-    assert "https://x.com/AmirMojiry" in caption
-    assert "سازنده: Amir" in caption
+    assert "منبع: Amir" in caption
+    assert "@AmirMojiry" not in caption
+    assert "https://x.com/AmirMojiry" not in caption
+    assert "سازنده:" not in caption
     assert "تعداد: ۳ فایل" in caption
     assert "@leechermashkoukbot" in caption
     assert "<" not in caption
+    entities = r._caption_link_entities(
+        caption, "Amir", "https://x.com/AmirMojiry"
+    )
+    assert len(entities) == 1
+    ent = entities[0]
+    assert ent.type == "text_link"
+    assert ent.url == "https://x.com/AmirMojiry"
+    raw = caption.encode("utf-16-le")
+    assert raw[ent.offset * 2 : (ent.offset + ent.length) * 2].decode("utf-16-le") == "Amir"

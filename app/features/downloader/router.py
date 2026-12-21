@@ -18,6 +18,7 @@ import re
 import tempfile
 import time
 import zipfile
+from html import unescape as html_unescape
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -33,6 +34,7 @@ from aiogram.types import (
     InputMediaVideo,
     InlineKeyboardMarkup,
     Message,
+    MessageEntity,
 )
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -135,15 +137,26 @@ def _channel_handle(info: DownloadInfo) -> str:
     return ""
 
 
+def _source_display_name(uploader: str | None, handle: str) -> str:
+    """Human-readable source name; never a Telegram-style @mention."""
+    clean = (uploader or "").strip().lstrip("@")
+    if clean and clean.lower() not in ("unknown", "spotify"):
+        return clean[:64]
+    return handle.strip().lstrip("@")[:64]
+
+
 def _channel_suffix(info: DownloadInfo) -> str:
-    """Render `` · @handle`` next to the platform name, linking to the source."""
+    """Render `` · Name`` next to the platform name, linking the name to the profile."""
     handle = _channel_handle(info)
     if not handle:
         return ""
+    name = _source_display_name(info.uploader, handle)
+    if not name:
+        return ""
     url = (info.uploader_url or "").strip()
     if url and is_safe_remote_url(url):
-        return f' · <a href="{html.quote(url)}">{html.quote(handle)}</a>'
-    return f" · {html.quote(handle)}"
+        return f' · <a href="{html.quote(url)}">{html.quote(name)}</a>'
+    return f" · {html.quote(name)}"
 
 
 def _source_line(platform_icon: str, channel_suffix: str) -> str:
@@ -211,8 +224,12 @@ def _caption_and_overflow(
     """
     head_icon = {"video": "🎬", "audio": "🎵", "photo": "🖼"}.get(kind, "📥")
     source = _source_line(platform_icon, channel_suffix)
-    handle_match = re.search(r"@[\w.-]+", source)
-    handle = handle_match.group(0) if handle_match else ""
+    anchor_match = re.search(r"<a [^>]*>(.*?)</a>", source)
+    source_name = (
+        html_unescape(re.sub(r"<[^>]+>", "", anchor_match.group(1))).strip()
+        if anchor_match
+        else ""
+    )
     footer = (
         f'🐾 دانلود با <a href="https://t.me/{html.quote(bot_username)}">'
         f"@{html.quote(bot_username)}</a>"
@@ -224,8 +241,8 @@ def _caption_and_overflow(
             lines.append(body)
         if source:
             lines.append(source)
-        if uploader and uploader.strip() and uploader.strip().lower() not in (
-            "unknown", "spotify", handle.lstrip("@").lower()
+        if uploader and uploader.strip() and uploader.strip().lstrip("@").lower() not in (
+            "unknown", "spotify", source_name.lower()
         ):
             lines.append(f"👤 <b>سازنده:</b> {html.quote(uploader.strip()[:64])}")
         if kind == "video" and duration_str and duration_str != "—":
@@ -269,6 +286,26 @@ def _plain_size_caption(size: int) -> str:
     return f"حجم کل: {human_bytes(size) if size > 0 else 'نامشخص'}"
 
 
+def _caption_link_entities(
+    caption: str, name: str, url: str
+) -> list[MessageEntity]:
+    """Attach a text_link entity to the source name without HTML parsing."""
+    clean_name = (name or "").strip()
+    clean_url = (url or "").strip()
+    if not clean_name or not clean_url or not is_safe_remote_url(clean_url):
+        return []
+    marker = f"منبع: {clean_name}"
+    idx = caption.find(marker)
+    pos = idx + len("منبع: ") if idx >= 0 else caption.find(clean_name)
+    if pos < 0:
+        return []
+    offset = len(caption[:pos].encode("utf-16-le")) // 2
+    length = len(clean_name.encode("utf-16-le")) // 2
+    return [
+        MessageEntity(type="text_link", offset=offset, length=length, url=clean_url)
+    ]
+
+
 def _gallery_caption_plain(
     *,
     description: str,
@@ -285,22 +322,16 @@ def _gallery_caption_plain(
     clean_desc = description.strip()
     handle = str(uploader_id or "").strip().lstrip("@")
     source_url = str(uploader_url or "").strip()
-    clean_uploader = uploader.strip()
+    clean_uploader = uploader.strip().lstrip("@")
+    source_name = _source_display_name(clean_uploader, handle)
 
     def build(desc_text: str) -> str:
         blocks: list[str] = []
         if desc_text:
             blocks.append(f"🖼 {desc_text}")
         meta: list[str] = []
-        if handle or source_url:
-            source_parts = []
-            if handle:
-                source_parts.append(f"@{handle}")
-            if source_url:
-                source_parts.append(source_url)
-            meta.append(f"{platform_icon} منبع: " + " · ".join(source_parts))
-        if clean_uploader and clean_uploader.lower() != "unknown" and clean_uploader.lstrip("@") != handle:
-            meta.append(f"👤 سازنده: {clean_uploader}")
+        if source_name:
+            meta.append(f"{platform_icon} منبع: {source_name}")
         if count:
             meta.append(f"🗂 تعداد: {fa_digits(str(count))} فایل")
         meta.append(f"📦 حجم کل: {human_bytes(size)}")
@@ -715,11 +746,14 @@ async def _perform_download(
                     count=len(gallery_files),
                     size=upload_size,
                     bot_username=settings.bot_username,
-                    reserve=(
-                        len(_plain_size_caption(gallery_sizes[gallery_files[0]])) + 2
-                        if len(gallery_files) > 1
-                        else 0
-                    ),
+                )
+                gallery_source_name = _source_display_name(
+                    uploader, str(ctx.get("uploader_id") or "")
+                )
+                gallery_entities = _caption_link_entities(
+                    gallery_caption,
+                    gallery_source_name,
+                    str(ctx.get("uploader_url") or ""),
                 )
                 log.info(
                     "gallery_caption_built",
@@ -761,6 +795,7 @@ async def _perform_download(
                             chat_id=chat_id,
                             video=FSInputFile(single_file),
                             caption=gallery_caption[:1024],
+                            caption_entities=gallery_entities,
                             parse_mode=None,
                             width=v_w,
                             height=v_h,
@@ -786,6 +821,7 @@ async def _perform_download(
                             chat_id=chat_id,
                             photo=FSInputFile(single_file),
                             caption=gallery_caption[:1024],
+                            caption_entities=gallery_entities,
                             parse_mode=None,
                             reply_to_message_id=reply_to_id,
                             reply_markup=photo_kb.as_markup(),
@@ -815,8 +851,10 @@ async def _perform_download(
                         media_group: list[Any] = []
                         for i, p in enumerate(chunk):
                             cap: str | None = None
+                            cap_entities: list[MessageEntity] | None = None
                             if chunk_idx == 0 and i == 0:
-                                cap = f"{_plain_size_caption(gallery_sizes[p])}\n\n{gallery_caption}"[:1024]
+                                cap = gallery_caption[:1024]
+                                cap_entities = gallery_entities
                             if _is_video_file(p):
                                 v_w = None
                                 v_h = None
@@ -832,6 +870,7 @@ async def _perform_download(
                                     InputMediaVideo(
                                         media=FSInputFile(p),
                                         caption=cap,
+                                        caption_entities=cap_entities,
                                         parse_mode=None,
                                         width=v_w,
                                         height=v_h,
@@ -841,7 +880,12 @@ async def _perform_download(
                                 )
                             else:
                                 media_group.append(
-                                    InputMediaPhoto(media=FSInputFile(p), caption=cap, parse_mode=None)
+                                    InputMediaPhoto(
+                                        media=FSInputFile(p),
+                                        caption=cap,
+                                        caption_entities=cap_entities,
+                                        parse_mode=None,
+                                    )
                                 )
                         if len(media_group) == 1:
                             single_item = chunk[0]
@@ -860,6 +904,7 @@ async def _perform_download(
                                     chat_id=chat_id,
                                     video=FSInputFile(single_item),
                                     caption=gallery_caption[:1024] if chunk_idx == 0 else None,
+                                    caption_entities=gallery_entities if chunk_idx == 0 else None,
                                     parse_mode=None,
                                     width=v_w,
                                     height=v_h,
@@ -876,6 +921,7 @@ async def _perform_download(
                                     chat_id=chat_id,
                                     photo=FSInputFile(single_item),
                                     caption=gallery_caption[:1024] if chunk_idx == 0 else None,
+                                    caption_entities=gallery_entities if chunk_idx == 0 else None,
                                     parse_mode=None,
                                     reply_to_message_id=reply_to_id,
                                 )
