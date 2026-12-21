@@ -19,7 +19,6 @@ from app.core.logging import get_logger
 from app.core.quota import check_daily_quota
 from app.core.units import human_bytes
 from app.db.repo import ConversionRepo
-from app.features.downloader.action_keyboards import build_audio_actions_kb
 from app.features.registry import Feature, register
 from app.media.downloader import download_spotify_track
 from app.media.jobs import run_media_job
@@ -296,16 +295,12 @@ async def download_shazam_track(
 
             caption += f"\nدانلود شده با @{settings.bot_username} {registry.text('paw')}"
 
-            # Actions keyboard (voice convert, speed change, tag edit)
-            actions_kb = build_audio_actions_kb(registry, chat_id)
-
             sent_audio = await bot.send_audio(
                 chat_id=chat_id,
                 audio=FSInputFile(downloaded_file),
                 caption=caption[:1024],
                 title=track.title[:64],
                 performer=track.artist[:64],
-                reply_markup=actions_kb.as_markup() if actions_kb else None,
                 reply_to_message_id=reply_to_id,
             )
 

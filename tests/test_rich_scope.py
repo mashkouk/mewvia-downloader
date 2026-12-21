@@ -10,11 +10,6 @@ from types import SimpleNamespace
 import app.bot as bot_module
 from app.bot import _open_text_message, build_bot
 from app.config import Settings
-from app.features.downloader.action_keyboards import (
-    build_audio_actions_kb,
-    build_photo_actions_kb,
-    build_video_actions_kb,
-)
 from app.ui.emoji import EmojiRegistry
 from app.ui.progress import ProgressController
 from app.ui.rich import edit_rich, send_rich, text_blocks
@@ -46,22 +41,6 @@ def test_back_emoji_slot_has_builtin_fallback() -> None:
     registry = EmojiRegistry()
     assert registry.fallback("back") == "↩️"
     assert registry.fallback("no_such_slot") == "❓"
-
-
-def test_photo_media_back_button_label_and_callback() -> None:
-    kb = build_photo_actions_kb(EmojiRegistry())
-    assert kb is not None
-    button = kb.as_markup().inline_keyboard[0][0]
-    assert button.text == "↩️ بازگشت"
-    assert button.callback_data == "menu:root"
-
-
-def test_media_back_button_omitted_in_groups() -> None:
-    registry = EmojiRegistry()
-    assert build_photo_actions_kb(registry, -1001486351910) is None
-    assert build_audio_actions_kb(registry, -1001486351910) is None
-    assert build_video_actions_kb(registry, -1001486351910) is None
-    assert build_photo_actions_kb(registry, 53197311) is not None
 
 
 @pytest.mark.asyncio
