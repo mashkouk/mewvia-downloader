@@ -345,10 +345,12 @@ def _probe_twitter_via_fxtwitter(url: str) -> dict[str, Any]:
             timeout=12,
         )
         if resp.status_code != 200:
+            log.warning("fxtwitter_probe_http", status=resp.status_code, tweet_id=tweet_id)
             return {}
         payload = resp.json()
         tweet = payload.get("tweet") if isinstance(payload, dict) else None
         if not isinstance(tweet, dict):
+            log.warning("fxtwitter_probe_empty", tweet_id=tweet_id)
             return {}
         raw_text = tweet.get("raw_text")
         raw_text_value = raw_text.get("text") if isinstance(raw_text, dict) else ""
@@ -376,6 +378,49 @@ def _probe_twitter_via_fxtwitter(url: str) -> dict[str, Any]:
         return data
     except Exception as exc:
         log.warning("fxtwitter_probe_failed", url=url, error=str(exc)[:200])
+        return {}
+
+
+def _probe_twitter_via_vxtwitter(url: str) -> dict[str, Any]:
+    """Fallback metadata source for X/Twitter when fxtwitter is unavailable."""
+    tweet_id = _twitter_status_id(url)
+    if not tweet_id:
+        return {}
+    try:
+        import requests
+
+        resp = requests.get(
+            f"https://api.vxtwitter.com/status/{tweet_id}",
+            headers={"User-Agent": "Mozilla/5.0"},
+            proxies=media_proxies(),
+            timeout=12,
+        )
+        if resp.status_code != 200:
+            log.warning("vxtwitter_probe_http", status=resp.status_code, tweet_id=tweet_id)
+            return {}
+        payload = resp.json()
+        if not isinstance(payload, dict):
+            log.warning("vxtwitter_probe_empty", tweet_id=tweet_id)
+            return {}
+        text = str(payload.get("text") or "").strip()
+        screen_name = str(payload.get("user_screen_name") or "").strip().lstrip("@")
+        name = str(payload.get("user_name") or "").strip()
+        data: dict[str, Any] = {}
+        if text:
+            data["description"] = text
+        if name or screen_name:
+            data["uploader"] = name or screen_name
+        if screen_name and _IG_USERNAME_RE.fullmatch(screen_name):
+            data["uploader_id"] = screen_name
+            data["uploader_url"] = f"https://x.com/{screen_name}"
+        media = payload.get("media_extended")
+        if isinstance(media, list) and media and isinstance(media[0], dict):
+            thumb = media[0].get("thumbnail_url") or media[0].get("url")
+            if thumb:
+                data["thumbnail"] = thumb
+        return data
+    except Exception as exc:
+        log.warning("vxtwitter_probe_failed", url=url, error=str(exc)[:200])
         return {}
 
 
@@ -849,9 +894,22 @@ def _probe_info_sync(url: str, cookie_file: str | None = None) -> DownloadInfo:
         not str(info.get("description") or "").strip()
         or not (info.get("uploader") or info.get("uploader_id"))
     ):
-        for fx_key, fx_value in _probe_twitter_via_fxtwitter(source_url).items():
+        fx_meta = _probe_twitter_via_fxtwitter(source_url)
+        if not fx_meta.get("description") or not (
+            fx_meta.get("uploader") or fx_meta.get("uploader_id")
+        ):
+            vx_meta = _probe_twitter_via_vxtwitter(source_url)
+            for vx_key, vx_value in vx_meta.items():
+                if not fx_meta.get(vx_key):
+                    fx_meta[vx_key] = vx_value
+        for fx_key, fx_value in fx_meta.items():
             if not info.get(fx_key):
                 info[fx_key] = fx_value
+        log.info(
+            "twitter_caption_metadata",
+            description_len=len(str(info.get("description") or "")),
+            uploader_id=info.get("uploader_id"),
+        )
     raw_desc = (info.get("description") or "").strip()
     raw_title = (info.get("title") or "").strip()
     description = raw_desc if platform_key in _CAPTION_PLATFORMS else ""

@@ -225,6 +225,29 @@ def test_twitter_status_id_and_fxtwitter_metadata(monkeypatch: pytest.MonkeyPatc
     assert data["thumbnail"] == "https://pbs.twimg.com/a.jpg"
 
 
+def test_vxtwitter_fallback_metadata(monkeypatch: pytest.MonkeyPatch) -> None:
+    class _Resp:
+        status_code = 200
+
+        def json(self):
+            return {
+                "text": "متن جایگزین توییت",
+                "user_name": "Amir",
+                "user_screen_name": "AmirMojiry",
+                "media_extended": [{"url": "https://pbs.twimg.com/a.jpg"}],
+            }
+
+    monkeypatch.setattr("requests.get", lambda *a, **k: _Resp())
+    data = dl._probe_twitter_via_vxtwitter(
+        "https://x.com/AmirMojiry/status/1794285709714763793"
+    )
+    assert data["description"] == "متن جایگزین توییت"
+    assert data["uploader"] == "Amir"
+    assert data["uploader_id"] == "AmirMojiry"
+    assert data["uploader_url"] == "https://x.com/AmirMojiry"
+    assert data["thumbnail"] == "https://pbs.twimg.com/a.jpg"
+
+
 def test_download_token_is_hex_and_unique() -> None:
     tokens = {dl.create_token() for _ in range(20)}
     assert len(tokens) == 20

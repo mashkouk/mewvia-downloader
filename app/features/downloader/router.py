@@ -660,6 +660,13 @@ async def _perform_download(
                         else 0
                     ),
                 )
+                log.info(
+                    "gallery_caption_built",
+                    files=len(gallery_files),
+                    description_len=len(description),
+                    caption_len=len(gallery_caption),
+                    overflow_len=len(gallery_overflow),
+                )
                 total = len(gallery_files)
 
                 async def show_gallery_upload(done: int) -> None:
