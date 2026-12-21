@@ -184,6 +184,47 @@ def test_direct_media_extension_detection(url: str, expected: bool) -> None:
     assert dl.is_direct_media_url(url) is expected
 
 
+def test_twitter_status_id_and_fxtwitter_metadata(monkeypatch: pytest.MonkeyPatch) -> None:
+    url = "https://x.com/AmirMojiry/status/1794285709714763793"
+    assert dl._twitter_status_id(url) == "1794285709714763793"
+    assert dl._twitter_status_id("https://twitter.com/a/status/123?s=20") == "123"
+    assert dl._twitter_status_id("https://x.com/i/web/status/456") == "456"
+    assert dl._twitter_status_id("https://x.com/home") is None
+
+    class _Resp:
+        status_code = 200
+
+        def json(self):
+            return {
+                "code": 200,
+                "tweet": {
+                    "text": "متن کامل توییت\nخط دوم",
+                    "author": {
+                        "screen_name": "AmirMojiry",
+                        "name": "Amir",
+                        "url": "https://x.com/AmirMojiry",
+                    },
+                    "media": {"photos": [{"url": "https://pbs.twimg.com/a.jpg"}]},
+                },
+            }
+
+    captured = {}
+
+    def fake_get(api_url, **kwargs):
+        captured["url"] = api_url
+        return _Resp()
+
+    monkeypatch.setattr("requests.get", fake_get)
+    data = dl._probe_twitter_via_fxtwitter(url)
+
+    assert captured["url"] == "https://api.fxtwitter.com/status/1794285709714763793"
+    assert data["description"] == "متن کامل توییت\nخط دوم"
+    assert data["uploader"] == "Amir"
+    assert data["uploader_id"] == "AmirMojiry"
+    assert data["uploader_url"] == "https://x.com/AmirMojiry"
+    assert data["thumbnail"] == "https://pbs.twimg.com/a.jpg"
+
+
 def test_download_token_is_hex_and_unique() -> None:
     tokens = {dl.create_token() for _ in range(20)}
     assert len(tokens) == 20

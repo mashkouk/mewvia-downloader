@@ -154,7 +154,40 @@ def _source_line(platform_icon: str, channel_suffix: str) -> str:
     return f"{platform_icon} <b>منبع:</b> {source}"
 
 
-def _final_caption(
+def _fit_html_prefix(text: str, budget: int) -> tuple[str, int]:
+    """Return (escaped text within budget, number of raw characters used)."""
+    if budget <= 0 or not text:
+        return "", 0
+    escaped = html.quote(text)
+    if len(escaped) <= budget:
+        return escaped, len(text)
+    low, high = 0, len(text)
+    best = ""
+    best_n = 0
+    while low <= high:
+        mid = (low + high) // 2
+        candidate = html.quote(text[:mid].rstrip()) + "…"
+        if len(candidate) <= budget:
+            best, best_n = candidate, mid
+            low = mid + 1
+        else:
+            high = mid - 1
+    if best:
+        if best_n < len(text) and not text[best_n].isspace():
+            boundary = max(
+                text[:best_n].rfind(" "),
+                text[:best_n].rfind("\n"),
+                text[:best_n].rfind("\t"),
+            )
+            if boundary > 0:
+                candidate = html.quote(text[:boundary].rstrip()) + "…"
+                if len(candidate) <= budget:
+                    return candidate, boundary
+        return best, best_n
+    return ("…" if budget >= 1 else ""), 0
+
+
+def _caption_and_overflow(
     *,
     kind: str,
     title: str,
@@ -165,23 +198,30 @@ def _final_caption(
     size: int | None,
     count: int | None,
     bot_username: str,
-) -> str:
-    """Build the polished caption that ships with the sent media.
+    description: str = "",
+    reserve: int = 0,
+) -> tuple[str, str]:
+    """Build the media caption plus any post text that did not fit in it.
 
-    Kept within Telegram's 1024-character caption limit by shortening the title
-    first, never by slicing through an HTML tag.
+    Kept within Telegram's 1024-character caption limit (minus *reserve* used
+    by callers that prefix their own line). The full post text is shown when
+    available; only if it is longer than the remaining room is it shortened
+    and returned as *overflow* for a follow-up message. HTML tags are never
+    sliced through.
     """
     head_icon = {"video": "🎬", "audio": "🎵", "photo": "🖼"}.get(kind, "📥")
     source = _source_line(platform_icon, channel_suffix)
     handle_match = re.search(r"@[\w.-]+", source)
     handle = handle_match.group(0) if handle_match else ""
+    footer = (
+        f'🐾 دانلود با <a href="https://t.me/{html.quote(bot_username)}">'
+        f"@{html.quote(bot_username)}</a>"
+    )
 
-    for max_title in (90, 60, 40, 20, 0):
+    def build(body: str) -> str:
         lines: list[str] = []
-        clean_title = title.strip()
-        if clean_title and max_title:
-            snippet = clean_title[:max_title] + ("…" if len(clean_title) > max_title else "")
-            lines.append(f"{head_icon} <b>{html.quote(snippet)}</b>")
+        if body:
+            lines.append(body)
         if source:
             lines.append(source)
         if uploader and uploader.strip() and uploader.strip().lower() not in (
@@ -195,15 +235,77 @@ def _final_caption(
         if size is not None:
             label = "حجم کل" if count and count > 1 else "حجم"
             lines.append(f"📦 <b>{label}:</b> <code>{human_bytes(size)}</code>")
-        footer = (
-            f'🐾 دانلود با <a href="https://t.me/{html.quote(bot_username)}">'
-            f"@{html.quote(bot_username)}</a>"
-        )
         caption = "\n".join(lines)
-        caption = f"{caption}\n\n{footer}" if caption else footer
-        if len(caption) <= 1024:
-            return caption
-    return footer
+        return f"{caption}\n\n{footer}" if caption else footer
+
+    budget = 1024 - max(0, reserve)
+    clean_desc = description.strip()
+    clean_title = title.strip()
+    overflow = ""
+
+    if clean_desc:
+        body_prefix = f"{head_icon} "
+        overhead = len(build("X")) - 1
+        room = budget - overhead - len(body_prefix)
+        body_text, consumed = _fit_html_prefix(clean_desc, room)
+        if body_text:
+            caption = build(f"{body_prefix}{body_text}")
+            if len(caption) <= budget:
+                return caption, clean_desc[consumed:].strip()
+        overflow = clean_desc
+
+    for max_title in (90, 60, 40, 20, 0):
+        body = ""
+        if clean_title and max_title:
+            snippet = clean_title[:max_title] + ("…" if len(clean_title) > max_title else "")
+            body = f"{head_icon} <b>{html.quote(snippet)}</b>"
+        caption = build(body)
+        if len(caption) <= budget:
+            return caption, overflow
+    return footer, overflow
+
+
+def _final_caption(**kwargs: Any) -> str:
+    """Return only the caption text (see :func:`_caption_and_overflow`)."""
+    return _caption_and_overflow(**kwargs)[0]
+
+
+async def _send_caption_overflow(
+    bot: Bot,
+    *,
+    chat_id: int,
+    text: str,
+    reply_to_message_id: int | None = None,
+) -> None:
+    """Deliver the part of a long post caption that did not fit in the media."""
+    text = text.strip()
+    if not text:
+        return
+    prefix = "📝 ادامهٔ کپشن:\n\n"
+    chunk_size = 3800
+    first = True
+    try:
+        while text:
+            raw = text[:chunk_size]
+            if len(text) > chunk_size:
+                cut = raw.rfind("\n")
+                if cut >= chunk_size // 2:
+                    raw = text[:cut]
+            if not raw:
+                break
+            text = text[len(raw):].lstrip()
+            chunk = raw.strip()
+            if not chunk:
+                continue
+            await bot.send_message(
+                chat_id=chat_id,
+                text=f"{prefix}{chunk}" if first else chunk,
+                parse_mode=None,
+                reply_to_message_id=reply_to_message_id,
+            )
+            first = False
+    except Exception as exc:
+        log.warning("caption_overflow_send_failed", error=str(exc)[:200])
 
 
 async def _edit_status(status_msg: ProgressController | Message | None, text: str) -> bool:
@@ -278,6 +380,7 @@ async def _perform_download(
     platform_icon = str(ctx.get("platform_icon") or "📥")
     channel_suffix = str(ctx.get("channel_suffix") or "")
     uploader = str(ctx.get("uploader") or "").strip()
+    description = str(ctx.get("description") or "").strip()
     duration_str = str(ctx.get("duration_str") or "")
     title = str(ctx.get("title", "media"))
     start_time = time.perf_counter()
@@ -352,7 +455,7 @@ async def _perform_download(
                     )
                     return
 
-                caption = _final_caption(
+                caption, caption_overflow = _caption_and_overflow(
                     kind="video",
                     title=title,
                     uploader=uploader,
@@ -362,6 +465,7 @@ async def _perform_download(
                     size=file_size,
                     count=None,
                     bot_username=settings.bot_username,
+                    description=description,
                 )
 
                 v_w: int | None = None
@@ -401,6 +505,13 @@ async def _perform_download(
                         kind=MediaKind.VIDEO.value,
                         file_id=sent_video.video.file_id,
                         file_size=sent_video.video.file_size or 0,
+                    )
+                if caption_overflow:
+                    await _send_caption_overflow(
+                        bot,
+                        chat_id=chat_id,
+                        text=caption_overflow,
+                        reply_to_message_id=sent_video.message_id if sent_video else reply_to_id,
                     )
 
             elif action == "audio":
@@ -450,7 +561,7 @@ async def _perform_download(
                 if file_size > limit:
                     raise ConversionError("حجم فایل بیشتر از سقف ارسال است.")
 
-                caption = _final_caption(
+                caption, caption_overflow = _caption_and_overflow(
                     kind="audio",
                     title=title,
                     uploader=uploader,
@@ -460,6 +571,7 @@ async def _perform_download(
                     size=file_size,
                     count=None,
                     bot_username=settings.bot_username,
+                    description=description,
                 )
 
                 audio_kb = await music_keyboard(chat_id, user_id, "audio", title=title, artist=str(uploader), lyrics=lyrics or "")
@@ -484,6 +596,13 @@ async def _perform_download(
                         kind=MediaKind.AUDIO.value,
                         file_id=sent_audio.audio.file_id,
                         file_size=sent_audio.audio.file_size or 0,
+                    )
+                if caption_overflow:
+                    await _send_caption_overflow(
+                        bot,
+                        chat_id=chat_id,
+                        text=caption_overflow,
+                        reply_to_message_id=sent_audio.message_id if sent_audio else reply_to_id,
                     )
 
             elif action == "gallery":
@@ -524,7 +643,7 @@ async def _perform_download(
                 upload_size = sum(gallery_sizes[f] for f in gallery_files)
                 for path in gallery_files:
                     await admit_transfer(gallery_sizes[path])
-                gallery_caption = _final_caption(
+                gallery_caption, gallery_overflow = _caption_and_overflow(
                     kind="photo",
                     title=title,
                     uploader=uploader,
@@ -534,6 +653,12 @@ async def _perform_download(
                     size=upload_size,
                     count=len(gallery_files),
                     bot_username=settings.bot_username,
+                    description=description,
+                    reserve=(
+                        len(size_caption(gallery_sizes[gallery_files[0]])) + 2
+                        if len(gallery_files) > 1
+                        else 0
+                    ),
                 )
                 total = len(gallery_files)
 
@@ -606,6 +731,13 @@ async def _perform_download(
                                 file_id=sent_p.photo[-1].file_id,
                                 file_size=sent_p.photo[-1].file_size or 0,
                             )
+                    if gallery_overflow:
+                        await _send_caption_overflow(
+                            bot,
+                            chat_id=chat_id,
+                            text=gallery_overflow,
+                            reply_to_message_id=reply_to_id,
+                        )
                 else:
                     for chunk_idx in range(0, len(gallery_files), 10):
                         await show_gallery_upload(chunk_idx)
@@ -700,6 +832,13 @@ async def _perform_download(
                                         )
                                     except Exception as exc:
                                         log.warning("gallery_music_keyboard_failed", error_type=type(exc).__name__)
+                        if chunk_idx == 0 and gallery_overflow:
+                            await _send_caption_overflow(
+                                bot,
+                                chat_id=chat_id,
+                                text=gallery_overflow,
+                                reply_to_message_id=reply_to_id,
+                            )
                         await asyncio.sleep(0.3)
 
             elif action == "spotify_track":
@@ -1137,6 +1276,7 @@ async def _handle_url_input(
                 "channel_suffix": _channel_suffix(info),
                 "title": info.title,
                 "uploader": info.uploader,
+                "description": info.description,
                 "thumbnail_url": info.thumbnail_url,
                 "duration_str": info.duration_str,
                 "reply_to_id": message.message_id,
@@ -1343,6 +1483,7 @@ async def _handle_url_input(
         "channel_suffix": channel_suffix,
         "title": info.title,
         "uploader": info.uploader,
+        "description": info.description,
         "thumbnail_url": info.thumbnail_url,
         "duration_str": info.duration_str,
         "reply_to_id": message.message_id,

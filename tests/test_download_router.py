@@ -411,3 +411,92 @@ def test_final_caption_stays_within_limit_with_long_title() -> None:
     assert len(caption) <= 1024
     assert caption.count("<b>") == caption.count("</b>")
     assert caption.count("<a ") == caption.count("</a>")
+
+
+def test_final_caption_shows_full_post_description() -> None:
+    description = "خط اول کپشن\nخط دوم با #هشتگ و <ویژه> & ادامه متن کامل توییت"
+    caption = r._final_caption(
+        kind="photo",
+        title="خط اول کپشن",
+        uploader="Amir",
+        platform_icon="🐦",
+        channel_suffix=' · <a href="https://x.com/AmirMojiry">@AmirMojiry</a>',
+        duration_str="—",
+        size=1024,
+        count=3,
+        bot_username="MewviaTestBot",
+        description=description,
+    )
+
+    assert "خط اول کپشن" in caption
+    assert "خط دوم با #هشتگ و &lt;ویژه&gt; &amp; ادامه متن کامل توییت" in caption
+    assert 'href="https://x.com/AmirMojiry"' in caption
+    assert "Amir" in caption
+    assert len(caption) <= 1024
+
+
+def test_final_caption_trims_long_description_and_respects_reserve() -> None:
+    long_text = "متن کپشن خیلی طولانی " * 200
+    caption, overflow = r._caption_and_overflow(
+        kind="photo",
+        title="Title",
+        uploader="Someone",
+        platform_icon="🐦",
+        channel_suffix=' · <a href="https://x.com/a">@a</a>',
+        duration_str="—",
+        size=10 * 1024 * 1024,
+        count=2,
+        bot_username="MewviaTestBot",
+        description=long_text,
+        reserve=80,
+    )
+
+    assert len(caption) <= 1024 - 80
+    assert "…" in caption
+    assert "متن کپشن خیلی طولانی" in caption
+    assert overflow
+    assert long_text.strip().endswith(overflow)
+    assert caption.count("<a ") == caption.count("</a>")
+
+
+def test_caption_and_overflow_keeps_full_text_outside_caption() -> None:
+    long_text = "A" * 3000
+    caption, overflow = r._caption_and_overflow(
+        kind="video",
+        title="Title",
+        uploader="Someone",
+        platform_icon="🐦",
+        channel_suffix=' · <a href="https://x.com/a">@a</a>',
+        duration_str="1:00",
+        size=1024,
+        count=None,
+        bot_username="MewviaTestBot",
+        description=long_text,
+    )
+
+    assert len(caption) <= 1024
+    assert "…" in caption
+    assert overflow
+    # The part kept in the caption plus the overflow must cover the full text.
+    shown = caption.split("🐦", 1)[0].removeprefix("🎬 ").strip().removesuffix("…")
+    assert long_text.startswith(shown)
+    assert len(shown) + len(overflow) == len(long_text)
+
+
+@pytest.mark.asyncio
+async def test_send_caption_overflow_splits_long_text() -> None:
+    sent: list[dict] = []
+
+    async def fake_send(**kwargs):
+        sent.append(kwargs)
+
+    bot = SimpleNamespace(send_message=fake_send)
+    await r._send_caption_overflow(
+        bot, chat_id=7, text=("خط متن\n" * 1200), reply_to_message_id=55
+    )
+
+    assert len(sent) >= 2
+    assert sent[0]["text"].startswith("📝 ادامهٔ کپشن:")
+    assert all(item["parse_mode"] is None for item in sent)
+    assert all(item["chat_id"] == 7 and item["reply_to_message_id"] == 55 for item in sent)
+    assert all(len(item["text"]) <= 4096 for item in sent)

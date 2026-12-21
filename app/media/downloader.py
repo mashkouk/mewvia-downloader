@@ -123,7 +123,12 @@ class DownloadInfo:
     video_qualities: tuple[tuple[int, int | None], ...] = ()
     uploader_id: str | None = None
     uploader_url: str | None = None
+    description: str = ""
 
+
+_CAPTION_PLATFORMS: frozenset[str] = frozenset(
+    {"instagram", "twitter", "tiktok", "facebook", "reddit", "pinterest"}
+)
 
 SUPPORTED_PLATFORMS: frozenset[str] = frozenset(
     {
@@ -307,6 +312,71 @@ def _instagram_username_from_url(url: str) -> str | None:
     if first.lower() in _IG_RESERVED_PATHS or not _IG_USERNAME_RE.fullmatch(first):
         return None
     return first
+
+
+_TWITTER_STATUS_RE = re.compile(
+    r"(?:twitter\.com|x\.com)/(?:i/web/|[^/?#]+/)?status(?:es)?/(\d+)",
+    re.IGNORECASE,
+)
+
+
+def _twitter_status_id(url: str) -> str | None:
+    match = _TWITTER_STATUS_RE.search(url or "")
+    return match.group(1) if match else None
+
+
+def _probe_twitter_via_fxtwitter(url: str) -> dict[str, Any]:
+    """Fetch tweet text and author from the public fxtwitter API.
+
+    yt-dlp rejects photo-only tweets ("No video could be found") and
+    gallery-dl leaves the tweet text empty, so this fills in the caption,
+    uploader and source page that would otherwise be missing.
+    """
+    tweet_id = _twitter_status_id(url)
+    if not tweet_id:
+        return {}
+    try:
+        import requests
+
+        resp = requests.get(
+            f"https://api.fxtwitter.com/status/{tweet_id}",
+            headers={"User-Agent": "Mozilla/5.0"},
+            proxies=media_proxies(),
+            timeout=12,
+        )
+        if resp.status_code != 200:
+            return {}
+        payload = resp.json()
+        tweet = payload.get("tweet") if isinstance(payload, dict) else None
+        if not isinstance(tweet, dict):
+            return {}
+        raw_text = tweet.get("raw_text")
+        raw_text_value = raw_text.get("text") if isinstance(raw_text, dict) else ""
+        text = str(tweet.get("text") or raw_text_value or "").strip()
+        author = tweet.get("author") if isinstance(tweet.get("author"), dict) else {}
+        screen_name = str(author.get("screen_name") or "").strip().lstrip("@")
+        name = str(author.get("name") or "").strip()
+        uploader_url = str(author.get("url") or "").strip()
+        if screen_name and not uploader_url:
+            uploader_url = f"https://x.com/{screen_name}"
+
+        data: dict[str, Any] = {}
+        if text:
+            data["description"] = text
+        if name or screen_name:
+            data["uploader"] = name or screen_name
+        if screen_name and _IG_USERNAME_RE.fullmatch(screen_name):
+            data["uploader_id"] = screen_name
+        if uploader_url:
+            data["uploader_url"] = uploader_url
+        media = tweet.get("media") if isinstance(tweet.get("media"), dict) else {}
+        photos = media.get("photos") if isinstance(media.get("photos"), list) else []
+        if photos and isinstance(photos[0], dict) and photos[0].get("url"):
+            data["thumbnail"] = photos[0]["url"]
+        return data
+    except Exception as exc:
+        log.warning("fxtwitter_probe_failed", url=url, error=str(exc)[:200])
+        return {}
 
 
 def extract_first_url(text: str) -> str | None:
@@ -775,8 +845,16 @@ def _probe_info_sync(url: str, cookie_file: str | None = None) -> DownloadInfo:
         raise ConversionError(f"نتونستم اطلاعات این لینک {platform_name} رو بگیرم.")
 
     info = info or {}
+    if platform_key == "twitter" and (
+        not str(info.get("description") or "").strip()
+        or not (info.get("uploader") or info.get("uploader_id"))
+    ):
+        for fx_key, fx_value in _probe_twitter_via_fxtwitter(source_url).items():
+            if not info.get(fx_key):
+                info[fx_key] = fx_value
     raw_desc = (info.get("description") or "").strip()
     raw_title = (info.get("title") or "").strip()
+    description = raw_desc if platform_key in _CAPTION_PLATFORMS else ""
 
     is_dummy_title = (
         not raw_title
@@ -902,6 +980,7 @@ def _probe_info_sync(url: str, cookie_file: str | None = None) -> DownloadInfo:
         uploader=uploader,
         uploader_id=uploader_id,
         uploader_url=uploader_url,
+        description=description,
         thumbnail_url=thumbnail,
         is_video=has_video and not is_audio_only,
         is_audio_only=is_audio_only,
