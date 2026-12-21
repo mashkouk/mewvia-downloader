@@ -6,7 +6,7 @@ import os
 import shutil
 from collections import OrderedDict
 from collections.abc import Callable
-from contextlib import asynccontextmanager, suppress
+from contextlib import suppress
 from pathlib import Path
 from secrets import token_urlsafe
 from stat import S_ISREG
@@ -23,7 +23,7 @@ from aiogram.types import (CallbackQuery, CopyTextButton, InlineKeyboardButton, 
 from app.config import Settings
 from app.core.errors import ConversionError
 from app.core.logging import get_logger
-from app.core.units import fa_digits, human_bytes
+from app.core.units import human_bytes
 from app.file_links import TOKEN
 from app.features.direct_transfer import transfer_file
 from app.media.direct_file import DirectFileError, download_direct_file
@@ -106,8 +106,8 @@ class InvalidFile(Exception):
     pass
 
 
-def _cache_download_percent(root: Path | None, token: str, total: int, since: float) -> int | None:
-    """Best-effort percent of the file the local Bot API is still caching."""
+def _cache_download_bytes(root: Path | None, token: str, total: int, since: float) -> int | None:
+    """Bytes of the incoming file the local Bot API has cached so far, if visible."""
     if root is None or not token or total <= 0:
         return None
     best = 0
@@ -125,41 +125,7 @@ def _cache_download_percent(root: Path | None, token: str, total: int, since: fl
                 continue
             if 0 < info.st_size <= total:
                 best = max(best, info.st_size)
-    return min(99, best * 100 // total) if best else None
-
-
-@asynccontextmanager
-async def _waiting_status(
-    status: Message,
-    text: str,
-    *,
-    total: int | None = None,
-    cache_root: Path | None = None,
-    token: str = "",
-):
-    """Keep the status alive while Telegram prepares a file, showing cache progress."""
-    started = monotonic()
-    wall_started = wall_time()
-
-    async def tick() -> None:
-        while True:
-            await asyncio.sleep(4)
-            percent = _cache_download_percent(cache_root, token, total or 0, wall_started)
-            suffix = (
-                f" · {fa_digits(str(percent))}٪"
-                if percent is not None
-                else f" · {int(monotonic() - started)} ثانیه"
-            )
-            with suppress(TelegramAPIError, TimeoutError):
-                async with asyncio.timeout(5):
-                    await status.edit_text(f"{text}{suffix}")
-
-    task = asyncio.create_task(tick())
-    try:
-        yield
-    finally:
-        task.cancel()
-        await asyncio.gather(task, return_exceptions=True)
+    return best or None
 
 
 class BoundedWriter:
@@ -261,11 +227,25 @@ async def receive_file(message: Message, bot: Bot, settings: Settings) -> None:
 
     async def fetch(target: Path, status):
         started = monotonic()
-        async with _waiting_status(
-            status, "⏳ در انتظار تحویل فایل از تلگرام",
-            total=size, cache_root=settings.bot_api_cache_dir, token=settings.bot_token,
-        ):
-            info = await bot.get_file(attachment.file_id)
+        wall_started = wall_time()
+        async with TransferProgress(status, "⬇️ دانلود فایل از تلگرام", name=name) as cache_progress:
+            cache_progress.update(0, size)
+
+            async def poll_cache() -> None:
+                while True:
+                    await asyncio.sleep(1)
+                    done = _cache_download_bytes(
+                        settings.bot_api_cache_dir, settings.bot_token, size, wall_started,
+                    )
+                    if done is not None:
+                        cache_progress.update(done, size)
+
+            poller = asyncio.create_task(poll_cache())
+            try:
+                info = await bot.get_file(attachment.file_id)
+            finally:
+                poller.cancel()
+                await asyncio.gather(poller, return_exceptions=True)
         if not info.file_path:
             raise InvalidFile("تلگرام مسیر دریافت این فایل را برنگرداند.")
         log.info("file_link_get_file", seconds=round(monotonic() - started, 2), size=size)
@@ -282,7 +262,7 @@ async def receive_file(message: Message, bot: Bot, settings: Settings) -> None:
                     log.info("file_link_first_byte", seconds=round(first_byte[0] - started, 2))
                 progress.update(done, total)
 
-            async with TransferProgress(status, "⬇️ دریافت فایل از تلگرام", name=name) as progress:
+            async with TransferProgress(status, "⬇️ دانلود فایل از تلگرام", name=name) as progress:
                 writer.progress = on_progress
                 progress.update(0, size)
                 await bot.download_file(info.file_path, destination=writer, seek=False,

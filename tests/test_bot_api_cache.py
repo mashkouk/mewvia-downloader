@@ -6,7 +6,7 @@ import pytest
 
 from app.config import Settings
 from app.features import file_links as mirror
-from app.features.file_links import _cache_download_percent, _publish_from_cache, receive_file
+from app.features.file_links import _cache_download_bytes, _publish_from_cache, receive_file
 from app.media.bot_api_cache import prune
 
 
@@ -85,15 +85,15 @@ def test_publish_from_cache_copies_when_hardlink_denied(tmp_path, monkeypatch):
     assert target.stat().st_ino != cached.stat().st_ino
 
 
-def test_cache_download_percent_uses_fresh_growing_file(tmp_path):
+def test_cache_download_bytes_uses_fresh_growing_file(tmp_path):
     videos = tmp_path / "token" / "videos"
     videos.mkdir(parents=True)
     partial = videos / "file_9.mp4"
     partial.write_bytes(b"x" * 50)
     now = partial.stat().st_mtime
 
-    assert _cache_download_percent(tmp_path, "token", 200, now) == 25
-    assert _cache_download_percent(tmp_path, "token", 40, now) is None
+    assert _cache_download_bytes(tmp_path, "token", 200, now) == 50
+    assert _cache_download_bytes(tmp_path, "token", 40, now) is None
     os.utime(partial, (now - 3600, now - 3600))
-    assert _cache_download_percent(tmp_path, "token", 200, now) is None
-    assert _cache_download_percent(None, "token", 200, now) is None
+    assert _cache_download_bytes(tmp_path, "token", 200, now) is None
+    assert _cache_download_bytes(None, "token", 200, now) is None
