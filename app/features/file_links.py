@@ -39,6 +39,43 @@ _CAPACITY = 6_000_000_000
 _RESERVE = 512 * 1024 * 1024
 _choices: OrderedDict[str, tuple[float, Message, str]] = OrderedDict()
 _published_by: OrderedDict[str, tuple[float, int]] = OrderedDict()
+_download_cancels: OrderedDict[str, tuple[float, int]] = OrderedDict()
+_cancelled_downloads: set[str] = set()
+
+
+def _begin_download_cancel(user_id: int, timeout: int) -> tuple[str, InlineKeyboardMarkup]:
+    now = monotonic()
+    while _download_cancels and (len(_download_cancels) >= 64 or next(iter(_download_cancels.values()))[0] <= now):
+        old_token, _old = _download_cancels.popitem(last=False)
+        _cancelled_downloads.discard(old_token)
+    token = token_urlsafe(9)
+    _download_cancels[token] = (now + timeout, user_id)
+    keyboard = InlineKeyboardMarkup(inline_keyboard=[[
+        InlineKeyboardButton(text="✖️ لغو دانلود", callback_data=f"flc:{token}"),
+    ]])
+    return token, keyboard
+
+
+def _end_download_cancel(token: str) -> None:
+    _download_cancels.pop(token, None)
+    _cancelled_downloads.discard(token)
+
+
+@router.callback_query(F.data.startswith("flc:"))
+async def cancel_download(query: CallbackQuery) -> None:
+    token = (query.data or "").removeprefix("flc:")
+    entry = _download_cancels.get(token)
+    if (
+        not entry
+        or entry[0] <= monotonic()
+        or not isinstance(query.message, Message)
+        or query.message.chat.id != query.from_user.id
+        or entry[1] != query.from_user.id
+    ):
+        await query.answer("این دانلود دیگر فعال نیست.", show_alert=True)
+        return
+    _cancelled_downloads.add(token)
+    await query.answer("دانلود لغو می‌شود…")
 
 
 @router.callback_query(F.data.startswith("mirror-revoke:"), F.message.chat.type == ChatType.PRIVATE)
@@ -155,7 +192,9 @@ class BoundedWriter:
         self.file.flush()
 
 
-def _publish_from_cache(settings: Settings, file_path: str, target: Path, size: int) -> bool:
+def _publish_from_cache(
+    settings: Settings, file_path: str, target: Path, size: int, cancel_token: str | None = None,
+) -> bool:
     """Publish from the local Bot API cache via hardlink, else a fast same-disk copy."""
     root = settings.bot_api_cache_dir
     if root is None or not settings.bot_token or not file_path:
@@ -186,10 +225,17 @@ def _publish_from_cache(settings: Settings, file_path: str, target: Path, size: 
     try:
         remaining = size
         while remaining > 0:
-            copied = os.copy_file_range(src_fd, dst_fd, remaining)
+            if cancel_token and cancel_token in _cancelled_downloads:
+                raise InvalidFile("دانلود توسط کاربر لغو شد.")
+            copied = os.copy_file_range(src_fd, dst_fd, min(remaining, 16 * 1024 * 1024))
             if copied <= 0:
                 raise OSError("short cache copy")
             remaining -= copied
+    except InvalidFile:
+        os.close(src_fd)
+        os.close(dst_fd)
+        target.unlink(missing_ok=True)
+        raise
     except (OSError, AttributeError) as exc:
         log.debug("file_link_cache_copy_failed", error=str(exc))
         os.close(src_fd)
@@ -230,41 +276,52 @@ async def receive_file(message: Message, bot: Bot, settings: Settings) -> None:
     async def fetch(target: Path, status):
         started = monotonic()
         wall_started = wall_time()
-        async with TransferProgress(status, "⬇️ دانلود فایل از تلگرام", name=name) as cache_progress:
+        cancel_token, cancel_kb = _begin_download_cancel(
+            message.chat.id, settings.media_download_timeout,
+        )
+        async with TransferProgress(
+            status, "⬇️ دانلود فایل از تلگرام", name=name, reply_markup=cancel_kb,
+        ) as cache_progress:
             cache_progress.update(0, size)
-
-            async def poll_cache() -> None:
-                while True:
-                    await asyncio.sleep(1)
+            get_task = asyncio.ensure_future(bot.get_file(attachment.file_id))
+            try:
+                while not get_task.done():
+                    if cancel_token in _cancelled_downloads:
+                        get_task.cancel()
+                        _end_download_cancel(cancel_token)
+                        raise InvalidFile("دانلود توسط کاربر لغو شد.")
                     done = _cache_download_bytes(
                         settings.bot_api_cache_dir, settings.bot_token, size, wall_started,
                     )
                     if done is not None:
                         cache_progress.update(done, size)
-
-            poller = asyncio.create_task(poll_cache())
-            try:
-                info = await bot.get_file(attachment.file_id)
+                    await asyncio.sleep(1)
+                info = get_task.result()
             finally:
-                poller.cancel()
-                await asyncio.gather(poller, return_exceptions=True)
+                if not get_task.done():
+                    get_task.cancel()
+                await asyncio.gather(get_task, return_exceptions=True)
         if not info.file_path:
             raise InvalidFile("تلگرام مسیر دریافت این فایل را برنگرداند.")
         log.info("file_link_get_file", seconds=round(monotonic() - started, 2), size=size)
-        if _publish_from_cache(settings, info.file_path, target, size):
+        if _publish_from_cache(settings, info.file_path, target, size, cancel_token):
             log.info("file_link_from_cache", bytes=size, seconds=round(monotonic() - started, 2))
+            _end_download_cancel(cancel_token)
             return name, size
         with target.open("xb") as stream:
             writer = BoundedWriter(stream, size, settings.file_link_dir)
             first_byte: list[float] = []
 
             def on_progress(done: int, total: int | None) -> None:
+                if cancel_token in _cancelled_downloads:
+                    _end_download_cancel(cancel_token)
+                    raise InvalidFile("دانلود توسط کاربر لغو شد.")
                 if not first_byte:
                     first_byte.append(monotonic())
                     log.info("file_link_first_byte", seconds=round(first_byte[0] - started, 2))
                 progress.update(done, total)
 
-            async with TransferProgress(status, "⬇️ دانلود فایل از تلگرام", name=name) as progress:
+            async with TransferProgress(status, "⬇️ دانلود فایل از تلگرام", name=name, reply_markup=cancel_kb) as progress:
                 writer.progress = on_progress
                 progress.update(0, size)
                 await bot.download_file(info.file_path, destination=writer, seek=False,
@@ -274,6 +331,7 @@ async def receive_file(message: Message, bot: Bot, settings: Settings) -> None:
                      mb_per_second=round(writer.written / elapsed / 1_000_000, 1) if elapsed else None)
             if writer.written != size:
                 raise InvalidFile("تلگرام فایل را کامل نفرستاد.")
+        _end_download_cancel(cancel_token)
         return name, size
 
     await _publish(message, settings, size, settings.media_download_timeout, fetch, remote=False)

@@ -1,8 +1,11 @@
+import asyncio
 import os
+from datetime import datetime, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
+from aiogram.types import Chat, Message
 
 from app.config import Settings
 from app.features import file_links as mirror
@@ -103,3 +106,70 @@ def test_cache_download_bytes_uses_fresh_growing_file(tmp_path):
     os.utime(growing, (now - 3600, now - 3600))
     assert _cache_download_bytes(tmp_path, "token", 200, now) is None
     assert _cache_download_bytes(None, "token", 200, now) is None
+
+
+def test_publish_from_cache_cancel_token_aborts_copy(tmp_path, monkeypatch):
+    cache = tmp_path / "api"
+    payload = b"cached video payload" * 100
+    cached = cache / "token" / "videos" / "file_1.mp4"
+    cached.parent.mkdir(parents=True)
+    cached.write_bytes(payload)
+    spool = tmp_path / "spool"
+    spool.mkdir()
+    target = spool / "part-1"
+    settings = Settings(file_link_dir=spool, telegram_api_cache=str(cache), bot_token="token", _env_file=None)
+
+    def denied(*args, **kwargs):
+        raise PermissionError("protected_hardlinks")
+
+    monkeypatch.setattr(mirror.os, "link", denied)
+    mirror._cancelled_downloads.add("tok")
+    try:
+        with pytest.raises(mirror.InvalidFile, match="لغو شد"):
+            _publish_from_cache(settings, "videos/file_1.mp4", target, len(payload), "tok")
+    finally:
+        mirror._cancelled_downloads.discard("tok")
+    assert not target.exists()
+
+
+@pytest.mark.asyncio
+async def test_cancel_button_stops_telegram_delivery_wait(tmp_path):
+    spool = tmp_path / "spool"
+    spool.mkdir()
+    payload = b"x" * 2048
+    status = SimpleNamespace(edit_text=AsyncMock())
+    message = SimpleNamespace(
+        chat=SimpleNamespace(id=7, type="private"),
+        video=None,
+        document=SimpleNamespace(file_id="f", file_size=len(payload), file_name="clip.mp4"),
+        reply=AsyncMock(return_value=status),
+    )
+
+    async def hanging_get_file(file_id):
+        await asyncio.sleep(30)
+
+    bot = SimpleNamespace(
+        get_file=AsyncMock(side_effect=hanging_get_file),
+        download_file=AsyncMock(),
+    )
+    settings = Settings(
+        file_link_base_url="http://test.invalid:2526", file_link_dir=spool,
+        telegram_api_cache=str(tmp_path / "api"), bot_token="token",
+        media_download_timeout=120, _env_file=None,
+    )
+
+    task = asyncio.create_task(receive_file(message, bot, settings))
+    await asyncio.sleep(0.5)
+    token = next(iter(mirror._download_cancels))
+    query_message = Message(
+        message_id=5, date=datetime.now(timezone.utc), chat=Chat(id=7, type="private"),
+    )
+    query = SimpleNamespace(
+        data=f"flc:{token}", message=query_message,
+        from_user=SimpleNamespace(id=7), answer=AsyncMock(),
+    )
+    await mirror.cancel_download(query)
+    await asyncio.wait_for(task, timeout=5)
+
+    assert list(spool.iterdir()) == []
+    assert any("لغو شد" in str(call) for call in status.edit_text.await_args_list)
