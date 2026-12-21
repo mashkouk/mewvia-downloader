@@ -246,7 +246,6 @@ def _caption_and_overflow(
     and returned as *overflow* for a follow-up message. HTML tags are never
     sliced through.
     """
-    head_icon = {"video": "🎬", "audio": "🎵", "photo": "🖼"}.get(kind, "📥")
     source = _source_line(platform_icon, channel_suffix)
     source_match = re.search(r"منبع:</b>\s*(.*)$", source)
     source_name = (
@@ -259,6 +258,8 @@ def _caption_and_overflow(
         if body:
             lines.append(body)
         if source:
+            if body:
+                lines.append("")
             lines.append(source)
         if uploader and uploader.strip() and uploader.strip().lstrip("@").lower() not in (
             "unknown", "spotify", source_name.lower()
@@ -266,11 +267,15 @@ def _caption_and_overflow(
             lines.append(f"👤 <b>سازنده:</b> {html.quote(uploader.strip().lstrip('@')[:64])}")
         if kind == "video" and duration_str and duration_str != "—":
             lines.append(f"⏱ <b>مدت:</b> <code>{fa_digits(duration_str)}</code>")
-        if count and count > 1:
+        if count and count > 1 and size is not None:
+            lines.append(
+                f"🗂 <b>تعداد:</b> <code>{fa_digits(str(count))}</code> فایل"
+                f" · 📦 <b>حجم کل:</b> <code>{human_bytes(size)}</code>"
+            )
+        elif count and count > 1:
             lines.append(f"🗂 <b>تعداد:</b> <code>{fa_digits(str(count))}</code> فایل")
-        if size is not None:
-            label = "حجم کل" if count and count > 1 else "حجم"
-            lines.append(f"📦 <b>{label}:</b> <code>{human_bytes(size)}</code>")
+        elif size is not None:
+            lines.append(f"📦 <b>حجم:</b> <code>{human_bytes(size)}</code>")
         return "\n".join(lines)
 
     budget = 1024 - max(0, reserve)
@@ -279,12 +284,11 @@ def _caption_and_overflow(
     overflow = ""
 
     if clean_desc:
-        body_prefix = f"{head_icon} "
         overhead = len(build("X")) - 1
-        room = budget - overhead - len(body_prefix)
+        room = budget - overhead
         body_text, consumed = _fit_html_prefix(clean_desc, room)
         if body_text:
-            caption = build(f"{body_prefix}{body_text}")
+            caption = build(body_text)
             if len(caption) <= budget:
                 return caption, clean_desc[consumed:].strip()
         overflow = clean_desc
@@ -293,7 +297,7 @@ def _caption_and_overflow(
         body = ""
         if clean_title and max_title:
             snippet = clean_title[:max_title] + ("…" if len(clean_title) > max_title else "")
-            body = f"{head_icon} <b>{html.quote(snippet)}</b>"
+            body = f"<b>{html.quote(snippet)}</b>"
         caption = build(body)
         if len(caption) <= budget:
             return caption, overflow
@@ -341,14 +345,14 @@ def _gallery_caption_plain(
     def build(desc_text: str) -> str:
         blocks: list[str] = []
         if desc_text:
-            blocks.append(f"🖼 {desc_text}")
-        meta: list[str] = []
+            blocks.append(desc_text)
         if source_name:
-            meta.append(f"{platform_icon} منبع: {source_name}")
+            blocks.append(f"{platform_icon} منبع: {source_name}")
+        meta_parts: list[str] = []
         if count:
-            meta.append(f"🗂 تعداد: {fa_digits(str(count))} فایل")
-        meta.append(f"📦 حجم کل: {human_bytes(size)}")
-        blocks.append("\n".join(meta))
+            meta_parts.append(f"🗂 تعداد: {fa_digits(str(count))} فایل")
+        meta_parts.append(f"📦 حجم کل: {human_bytes(size)}")
+        blocks.append(" · ".join(meta_parts))
         return "\n\n".join(blocks)
 
     budget = 1024 - max(0, reserve)
@@ -356,7 +360,7 @@ def _gallery_caption_plain(
     if len(full) <= budget:
         return full, ""
     meta_only = build("")
-    prefix_len = len("🖼 ") + 2 if meta_only else len("🖼 ")
+    prefix_len = 2 if meta_only else 0
     room = max(0, budget - len(meta_only) - prefix_len - 1)
     if clean_desc and room > 0:
         cut = clean_desc[:room].rstrip() + "…"

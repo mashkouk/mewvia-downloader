@@ -56,41 +56,39 @@ class TransferProgress:
         status_board.update(self._key, done, total)
 
     def render(self, elapsed: float) -> str:
-        head = [f"<b>{self.title}</b>"]
+        # Compact three-line card: title, bar, one-line stats.
+        title_line = f"<b>{self.title}</b>"
         if self.name:
-            head.append(f"📄 <code>{escape(self.name)}</code>")
+            title_line += f" · 📄 <code>{escape(self.name)}</code>"
         done, total = self._counts
-        body: list[tuple[str, str]] = []
-        if self.upload and total is not None and done >= total:
-            body = [
-                ("┃", f"<code>{render_activity_bar(int(elapsed // 3))}</code>"),
-                ("┠", "مرحله ۲ از ۲ · در انتظار تأیید تلگرام"),
-                ("┠", f"حجم: <code>{human_bytes(total)}</code> | زمان: <code>{fa_digits(human_duration(elapsed))}</code>"),
-                ("┖", "ℹ️ تلگرام در حال پردازش است؛ برای فایل‌های بزرگ چند دقیقه طول می‌کشد."),
-            ]
-            return "\n".join(head + [f"{gutter} {line}" for gutter, line in body])
-        if self.upload:
-            body.append(("┠", "مرحله ۱ از ۲ · انتقال فایل به Bot API"))
-        if total:
-            body.append(("┃", f"<code>{render_progress_bar(done * 100 // total)}</code>"))
-            body.append(("┠", f"حجم: <code>{human_bytes(done)} از {human_bytes(total)}</code>"))
-        else:
-            body.append(("┃", f"<code>{render_activity_bar(int(elapsed // 3))}</code>"))
-            body.append(("┠", f"حجم: <code>{human_bytes(done)}</code>"))
-            body.append(("┠", "حجم کل: نامشخص"))
         timing = f"زمان: <code>{fa_digits(human_duration(elapsed))}</code>"
-        if not done and elapsed >= 6:
-            body.append(("┠", "⏳ منتظر آماده‌شدن فایل در سرور تلگرام…"))
+        if self.upload and total is not None and done >= total:
+            return "\n".join([
+                title_line,
+                f"<code>{render_activity_bar(int(elapsed // 3))}</code>",
+                "مرحله ۲ از ۲ · در انتظار تأیید تلگرام",
+            ])
+        stats: list[str] = []
+        if self.upload:
+            stats.append("مرحله ۱ از ۲")
+        if total:
+            bar = f"<code>{render_progress_bar(done * 100 // total)}</code>"
+            stats.append(f"حجم: <code>{human_bytes(done)} از {human_bytes(total)}</code>")
+        else:
+            bar = f"<code>{render_activity_bar(int(elapsed // 3))}</code>"
+            stats.append(f"حجم: <code>{human_bytes(done)}</code> · حجم کل: نامشخص")
         if done and elapsed >= 2:
             speed = done / elapsed
-            body.append(("┠", f"سرعت: <code>{human_bytes(speed)}/s</code> | {timing}"))
+            stats.append(f"سرعت: <code>{human_bytes(speed)}/s</code>")
+            stats.append(timing)
             if total and done < total:
                 eta = fa_digits(human_duration((total - done) / speed))
-                body.append(("┠", f"باقی‌مانده: <code>{eta}</code>"))
+                stats.append(f"<code>{eta}</code> مانده")
         else:
-            body.append(("┠", timing))
-        body[-1] = ("┖", body[-1][1])
-        return "\n".join(head + [f"{gutter} {line}" for gutter, line in body])
+            stats.append(timing)
+        if not done and elapsed >= 6:
+            stats.append("⏳ منتظر آماده‌شدن فایل در سرور تلگرام…")
+        return "\n".join([title_line, bar, " · ".join(stats)])
 
     async def _run(self) -> None:
         last = None

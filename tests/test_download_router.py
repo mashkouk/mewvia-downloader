@@ -379,7 +379,7 @@ def test_final_caption_has_title_source_and_size() -> None:
         bot_username="MewviaTestBot",
     )
 
-    assert "🎬" in caption and "یک ویدیوی آزمایشی" in caption
+    assert "یک ویدیوی آزمایشی" in caption
     assert "منبع:" in caption
     assert 'href="https://www.instagram.com/natgeo/"' in caption
     assert "Nat Geo" in caption
@@ -525,7 +525,7 @@ def test_gallery_caption_plain_has_description_source_and_no_html() -> None:
         bot_username="leechermashkoukbot",
     )
     assert overflow == ""
-    assert "🖼 متن کامل توییت" in caption
+    assert caption.startswith("متن کامل توییت")
     assert "منبع: Amir" in caption
     assert "@AmirMojiry" not in caption
     assert "https://x.com/AmirMojiry" not in caption
