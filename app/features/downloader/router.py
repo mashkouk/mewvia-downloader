@@ -838,7 +838,7 @@ async def _perform_download(
                                 file_size=sent_v.video.file_size or 0,
                             )
                     else:
-                        photo_kb = build_photo_actions_kb(registry)
+                        photo_kb = build_photo_actions_kb(registry, chat_id)
                         sent_p = await bot.send_photo(
                             chat_id=chat_id,
                             photo=FSInputFile(single_file),
@@ -846,7 +846,7 @@ async def _perform_download(
                             caption_entities=gallery_entities,
                             parse_mode=None,
                             reply_to_message_id=reply_to_id,
-                            reply_markup=photo_kb.as_markup(),
+                            reply_markup=photo_kb.as_markup() if photo_kb else None,
                         )
                         if sent_p and sent_p.photo:
                             await store_panel(

@@ -297,7 +297,7 @@ async def download_shazam_track(
             caption += f"\nدانلود شده با @{settings.bot_username} {registry.text('paw')}"
 
             # Actions keyboard (voice convert, speed change, tag edit)
-            actions_kb = build_audio_actions_kb(registry)
+            actions_kb = build_audio_actions_kb(registry, chat_id)
 
             sent_audio = await bot.send_audio(
                 chat_id=chat_id,

@@ -537,7 +537,7 @@ async def select_and_download_track(
                 f"دانلود شده با @{settings.bot_username} {registry.text('paw')}"
             )
 
-            audio_kb = build_audio_actions_kb(registry)
+            audio_kb = build_audio_actions_kb(registry, query.message.chat.id)
             sent_audio = await bot.send_audio(
                 chat_id=query.message.chat.id,
                 audio=FSInputFile(downloaded_file),
@@ -545,7 +545,7 @@ async def select_and_download_track(
                 performer=track.artist[:64],
                 caption=caption[:1024],
                 reply_to_message_id=reply_to_id,
-                reply_markup=audio_kb.as_markup(),
+                reply_markup=audio_kb.as_markup() if audio_kb else None,
             )
 
             if sent_audio and sent_audio.audio:
