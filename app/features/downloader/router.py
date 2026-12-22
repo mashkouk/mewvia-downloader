@@ -267,15 +267,11 @@ def _caption_and_overflow(
             lines.append(f"👤 <b>سازنده:</b> {html.quote(uploader.strip().lstrip('@')[:64])}")
         if kind == "video" and duration_str and duration_str != "—":
             lines.append(f"⏱ <b>مدت:</b> <code>{fa_digits(duration_str)}</code>")
-        if count and count > 1 and size is not None:
-            lines.append(
-                f"🗂 <b>تعداد:</b> <code>{fa_digits(str(count))}</code> فایل"
-                f" · 📦 <b>حجم کل:</b> <code>{human_bytes(size)}</code>"
-            )
-        elif count and count > 1:
+        if count and count > 1:
             lines.append(f"🗂 <b>تعداد:</b> <code>{fa_digits(str(count))}</code> فایل")
-        elif size is not None:
-            lines.append(f"📦 <b>حجم:</b> <code>{human_bytes(size)}</code>")
+        if size is not None:
+            label = "حجم کل" if count and count > 1 else "حجم"
+            lines.append(f"📦 <b>{label}:</b> <code>{human_bytes(size)}</code>")
         return "\n".join(lines)
 
     budget = 1024 - max(0, reserve)
@@ -348,11 +344,11 @@ def _gallery_caption_plain(
             blocks.append(desc_text)
         if source_name:
             blocks.append(f"{platform_icon} منبع: {source_name}")
-        meta_parts: list[str] = []
+        meta_lines: list[str] = []
         if count:
-            meta_parts.append(f"🗂 تعداد: {fa_digits(str(count))} فایل")
-        meta_parts.append(f"📦 حجم کل: {human_bytes(size)}")
-        blocks.append(" · ".join(meta_parts))
+            meta_lines.append(f"🗂 تعداد: {fa_digits(str(count))} فایل")
+        meta_lines.append(f"📦 حجم کل: {human_bytes(size)}")
+        blocks.append("\n".join(meta_lines))
         return "\n\n".join(blocks)
 
     budget = 1024 - max(0, reserve)

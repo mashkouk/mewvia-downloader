@@ -164,19 +164,26 @@ def _disk_panel_text(settings: Settings, *, cleaned: tuple[int, int, int] | None
     lines = [
         "🧹 <b>پاکسازی هارد</b>",
         "",
-        f"📦 دیسک: <code>{human_bytes(usage.used)} از {human_bytes(usage.total)}</code> · <code>{human_bytes(usage.free)}</code> آزاد",
-        f"🗂 کش تلگرام: <code>{human_bytes(cache_size)}</code>",
-        f"🔗 لینک‌های موقت: <code>{human_bytes(_dir_size_bytes(settings.file_link_dir))}</code>",
-        f"📥 دانلودهای موقت: <code>{human_bytes(_dir_size_bytes(settings.tmp_dir))}</code>",
     ]
     if cleaned is not None:
         cache_removed, spool_removed, freed = cleaned
-        lines.insert(
-            2,
-            f"✅ پاکسازی شد: <code>{fa_digits(str(cache_removed))}</code> فایل کش · "
-            f"<code>{fa_digits(str(spool_removed))}</code> لینک قدیمی · "
-            f"<code>{human_bytes(freed)}</code> آزاد شد",
-        )
+        lines += [
+            "✅ <b>پاکسازی انجام شد</b>",
+            f"فایل کش حذف‌شده: <code>{fa_digits(str(cache_removed))}</code>",
+            f"لینک قدیمی حذف‌شده: <code>{fa_digits(str(spool_removed))}</code>",
+            f"فضای آزادشده: <code>{human_bytes(freed)}</code>",
+            "",
+        ]
+    lines += [
+        "📦 <b>فضای دیسک</b>",
+        f"مصرف‌شده: <code>{human_bytes(usage.used)} از {human_bytes(usage.total)}</code>",
+        f"فضای آزاد: <code>{human_bytes(usage.free)}</code>",
+        "",
+        "🗂 <b>حجم پوشه‌ها</b>",
+        f"کش تلگرام: <code>{human_bytes(cache_size)}</code>",
+        f"لینک‌های موقت: <code>{human_bytes(_dir_size_bytes(settings.file_link_dir))}</code>",
+        f"دانلودهای موقت: <code>{human_bytes(_dir_size_bytes(settings.tmp_dir))}</code>",
+    ]
     return "\n".join(lines)
 
 

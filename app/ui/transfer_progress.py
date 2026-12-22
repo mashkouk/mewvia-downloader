@@ -56,39 +56,39 @@ class TransferProgress:
         status_board.update(self._key, done, total)
 
     def render(self, elapsed: float) -> str:
-        # Compact three-line card: title, bar, one-line stats.
-        title_line = f"<b>{self.title}</b>"
+        # One fact per line so the status stays readable on mobile RTL clients.
+        lines = [f"<b>{self.title}</b>"]
         if self.name:
-            title_line += f" · 📄 <code>{escape(self.name)}</code>"
+            lines.append(f"📄 <code>{escape(self.name)}</code>")
         done, total = self._counts
         timing = f"زمان: <code>{fa_digits(human_duration(elapsed))}</code>"
         if self.upload and total is not None and done >= total:
-            return "\n".join([
-                title_line,
-                f"<code>{render_activity_bar(int(elapsed // 3))}</code>",
-                "مرحله ۲ از ۲ · در انتظار تأیید تلگرام",
-            ])
-        stats: list[str] = []
+            lines.append(f"<code>{render_activity_bar(int(elapsed // 3))}</code>")
+            lines.append("مرحله ۲ از ۲ · در انتظار تأیید تلگرام")
+            lines.append(f"حجم: <code>{human_bytes(total)}</code>")
+            lines.append(timing)
+            return "\n".join(lines)
         if self.upload:
-            stats.append("مرحله ۱ از ۲")
+            lines.append("مرحله ۱ از ۲ · انتقال فایل به Bot API")
         if total:
-            bar = f"<code>{render_progress_bar(done * 100 // total)}</code>"
-            stats.append(f"حجم: <code>{human_bytes(done)} از {human_bytes(total)}</code>")
+            lines.append(f"<code>{render_progress_bar(done * 100 // total)}</code>")
+            lines.append(f"حجم: <code>{human_bytes(done)} از {human_bytes(total)}</code>")
         else:
-            bar = f"<code>{render_activity_bar(int(elapsed // 3))}</code>"
-            stats.append(f"حجم: <code>{human_bytes(done)}</code> · حجم کل: نامشخص")
+            lines.append(f"<code>{render_activity_bar(int(elapsed // 3))}</code>")
+            lines.append(f"حجم دریافتی: <code>{human_bytes(done)}</code>")
+            lines.append("حجم کل: نامشخص")
         if done and elapsed >= 2:
             speed = done / elapsed
-            stats.append(f"سرعت: <code>{human_bytes(speed)}/s</code>")
-            stats.append(timing)
+            lines.append(f"سرعت: <code>{human_bytes(speed)}/s</code>")
+            lines.append(timing)
             if total and done < total:
                 eta = fa_digits(human_duration((total - done) / speed))
-                stats.append(f"<code>{eta}</code> مانده")
+                lines.append(f"باقی‌مانده: <code>{eta}</code>")
         else:
-            stats.append(timing)
+            lines.append(timing)
         if not done and elapsed >= 6:
-            stats.append("⏳ منتظر آماده‌شدن فایل در سرور تلگرام…")
-        return "\n".join([title_line, bar, " · ".join(stats)])
+            lines.append("⏳ منتظر آماده‌شدن فایل در سرور تلگرام…")
+        return "\n".join(lines)
 
     async def _run(self) -> None:
         last = None
