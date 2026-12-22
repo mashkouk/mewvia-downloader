@@ -89,6 +89,7 @@ After=telegram-bot-api.service
 
 [Service]
 SupplementaryGroups=mewvia-tgapi
+ReadWritePaths=/var/lib/mewvia-tgapi
 EOF
 fi
 if [[ $MIRROR_ENABLED == yes ]]; then

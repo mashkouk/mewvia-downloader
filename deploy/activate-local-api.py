@@ -134,7 +134,7 @@ def migrate(credentials=None):
             crossing = True
             atomic(marker, "1\n")
         atomic(DROPIN, "[Unit]\nRequires=telegram-bot-api.service\nAfter=telegram-bot-api.service\n\n"
-                       "[Service]\nSupplementaryGroups=mewvia-tgapi\n", 0o644)
+                       "[Service]\nSupplementaryGroups=mewvia-tgapi\nReadWritePaths=/var/lib/mewvia-tgapi\n", 0o644)
         local_env = re.sub(r"(?m)^TELEGRAM_API_URL=$", f"TELEGRAM_API_URL={LOCAL}", env)
         atomic(ENV, local_env, 0o640, meta.st_gid)
         ctl("daemon-reload")
