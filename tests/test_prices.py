@@ -63,6 +63,7 @@ def test_format_single_tgju_in_toman() -> None:
 async def test_currency_word_handler_replies_with_toman_price(monkeypatch) -> None:
     monkeypatch.setattr(prices, "_get_tgju_items", AsyncMock(return_value=dict(TGJU_ROWS)))
     monkeypatch.setattr(prices, "_get_wallex_items", AsyncMock(return_value=dict(WALLEX_ROWS)))
+    monkeypatch.setattr(prices, "_fetch_history", AsyncMock(return_value=[2800000.0, 2850000.0, 2895000.0]))
     message = SimpleNamespace(text="دلار", reply=AsyncMock(), reply_photo=AsyncMock())
 
     await prices.currency_word(message)
@@ -75,6 +76,7 @@ async def test_currency_word_handler_replies_with_toman_price(monkeypatch) -> No
 async def test_price_command_single_and_list(monkeypatch) -> None:
     monkeypatch.setattr(prices, "_get_tgju_items", AsyncMock(return_value=dict(TGJU_ROWS)))
     monkeypatch.setattr(prices, "_get_wallex_items", AsyncMock(return_value=dict(WALLEX_ROWS)))
+    monkeypatch.setattr(prices, "_fetch_history", AsyncMock(return_value=[45000.0, 46000.0, 47169.0]))
 
     single = SimpleNamespace(reply=AsyncMock(), reply_photo=AsyncMock())
     await prices.price_command(single, SimpleNamespace(args="btc"))
@@ -105,14 +107,18 @@ async def test_price_refresh_edits_message(monkeypatch) -> None:
     monkeypatch.setattr(prices, "_get_tgju_items", AsyncMock(return_value=dict(TGJU_ROWS)))
     monkeypatch.setattr(prices, "_get_wallex_items", AsyncMock(return_value=dict(WALLEX_ROWS)))
     assert prices._BANNER.is_file()
-    edited = SimpleNamespace(photo=[object()], edit_caption=AsyncMock(), edit_text=AsyncMock())
+    monkeypatch.setattr(prices, "_fetch_history", AsyncMock(return_value=[2800000.0, 2895000.0, 2900000.0]))
+    edited = SimpleNamespace(
+        photo=[object()], edit_caption=AsyncMock(), edit_text=AsyncMock(), edit_media=AsyncMock(),
+    )
     query = SimpleNamespace(data="price:refresh:price_dollar_rl", answer=AsyncMock(), message=edited)
 
     await prices.price_refresh(query)
 
-    edited.edit_caption.assert_awaited_once()
-    edited.edit_text.assert_not_awaited()
-    assert "تومان" in edited.edit_caption.await_args.args[0]
+    edited.edit_media.assert_awaited_once()
+    edited.edit_caption.assert_not_awaited()
+    media = edited.edit_media.await_args.args[0]
+    assert "تومان" in media.caption
 
 
 def test_per_currency_banners_exist_with_generic_fallback() -> None:
@@ -121,3 +127,26 @@ def test_per_currency_banners_exist_with_generic_fallback() -> None:
     assert dollar.is_file()
     assert prices._banner_for("BTC").name == "BTC.jpg"
     assert prices._banner_for("no-such-key").name == "price-banner.jpg"
+
+
+def test_parse_history_closes_reverses_descending_rows() -> None:
+    payload = {"data": [
+        ["2,889,000", "2,889,000", "2,910,000", "2,895,000", "x", "0.2%", "2026/12/22", "1405/10/01"],
+        ["2,880,000", "2,880,000", "2,913,000", "2,900,900", "x", "0.97%", "2026/12/21", "1405/09/30"],
+    ]}
+    assert prices._parse_history_closes(payload) == [2900900.0, 2895000.0]
+
+
+@pytest.mark.asyncio
+async def test_history_for_appends_live_point(monkeypatch) -> None:
+    prices._HISTORY_CACHE.clear()
+    monkeypatch.setattr(prices, "_fetch_history", AsyncMock(return_value=[100.0, 110.0]))
+    view = {"toman": 12.0, "rial": 120.0}
+    assert await prices._history_for("price_dollar_rl", view) == [100.0, 110.0, 120.0]
+    assert await prices._history_for("price_dollar_rl", {"toman": 11.0, "rial": 110.0}) == [100.0, 110.0]
+
+
+def test_render_live_photo_returns_jpeg() -> None:
+    data = prices._render_live_photo("price_dollar_rl", [100.0, 130.0, 110.0, 150.0, 140.0])
+    assert data[:2] == b"\xff\xd8"
+    assert len(data) > 5000

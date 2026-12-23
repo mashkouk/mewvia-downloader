@@ -7,6 +7,7 @@ Triggers in any chat when a message is just a currency name (e.g. «دلار» o
 from __future__ import annotations
 
 import asyncio
+import io
 import re
 import time
 from contextlib import suppress
@@ -18,7 +19,7 @@ import aiohttp
 from aiogram import F, Router
 from aiogram.exceptions import TelegramBadRequest
 from aiogram.filters import BaseFilter, Command, CommandObject
-from aiogram.types import CallbackQuery, FSInputFile, InlineKeyboardButton, InlineKeyboardMarkup, Message
+from aiogram.types import BufferedInputFile, CallbackQuery, FSInputFile, InlineKeyboardButton, InlineKeyboardMarkup, InputMediaPhoto, Message
 
 from app.core.logging import get_logger
 from app.core.units import fa_digits
@@ -97,6 +98,9 @@ _MAIN_KEYS = ["price_dollar_rl", "price_eur", "price_gbp", "price_aed", "price_s
               "geram18", "sekee", "BTC", "USDT"]
 _BANNER = Path(__file__).resolve().parents[2] / "assets" / "price-banner.jpg"
 _BANNERS_DIR = _BANNER.parent / "prices"
+_BASE_BANNER = _BANNER.parent / "price-base.jpg"
+_HISTORY_CACHE: dict[str, tuple[float, list[float]]] = {}
+_RENDER_CACHE: dict[str, tuple[float, bytes]] = {}
 
 
 def _normalize(text: str) -> str:
@@ -325,13 +329,179 @@ def format_main_list(views: list[dict[str, Any]]) -> str:
     return "\n".join(lines)
 
 
+_CRYPTO_HISTORY_SLUGS = {
+    "BTC": "crypto-bitcoin", "ETH": "crypto-ethereum", "TON": "crypto-toncoin",
+    "SOL": "crypto-solana", "XRP": "crypto-ripple", "DOGE": "crypto-dogecoin",
+    "BNB": "crypto-binance-coin", "TRX": "crypto-tron", "ADA": "crypto-cardano", "LTC": "crypto-litecoin",
+}
+# key -> (emblem text, code label, accent, emblem fg)
+_EMBLEMS: dict[str, tuple[str, str, str, str]] = {
+    "price_dollar_rl": ("$", "USD", "#34c759", "#ffffff"), "price_eur": ("€", "EUR", "#4f7cff", "#ffffff"),
+    "price_aed": ("AED", "AED", "#00b39b", "#ffffff"), "price_gbp": ("£", "GBP", "#9b5cff", "#ffffff"),
+    "price_try": ("₺", "TRY", "#e63c3c", "#ffffff"), "price_chf": ("CHF", "CHF", "#e63946", "#ffffff"),
+    "price_cny": ("¥", "CNY", "#d90429", "#ffd60a"), "price_jpy": ("¥", "JPY", "#e63946", "#ffffff"),
+    "price_krw": ("₩", "KRW", "#3a5ccc", "#ffffff"), "price_cad": ("$", "CAD", "#ff5964", "#ffffff"),
+    "price_aud": ("$", "AUD", "#2ec4b6", "#ffffff"), "price_nzd": ("$", "NZD", "#4a6fa5", "#ffffff"),
+    "price_sgd": ("$", "SGD", "#00a896", "#ffffff"), "price_inr": ("₹", "INR", "#ff8c42", "#ffffff"),
+    "price_pkr": ("Rs", "PKR", "#2a9d8f", "#ffffff"), "price_iqd": ("IQD", "IQD", "#c9a227", "#ffffff"),
+    "price_syp": ("SYP", "SYP", "#8a7a5a", "#ffffff"), "price_afn": ("AFN", "AFN", "#7fb069", "#ffffff"),
+    "price_dkk": ("kr", "DKK", "#c8102e", "#ffffff"), "price_sek": ("kr", "SEK", "#005293", "#ffffff"),
+    "price_nok": ("kr", "NOK", "#ba0c2f", "#ffffff"), "price_qar": ("QAR", "QAR", "#8d1b3d", "#ffd9e2"),
+    "price_omr": ("OMR", "OMR", "#c8102e", "#ffffff"), "price_kwd": ("KWD", "KWD", "#007a3d", "#ffffff"),
+    "price_bhd": ("BHD", "BHD", "#ce1126", "#ffffff"), "price_myr": ("MYR", "MYR", "#cc0001", "#ffe45e"),
+    "price_thb": ("฿", "THB", "#2d2a9f", "#ffffff"), "price_hkd": ("HK$", "HKD", "#b03a2e", "#ffffff"),
+    "price_rub": ("₽", "RUB", "#5b8cff", "#ffffff"), "price_azn": ("AZN", "AZN", "#00aeef", "#ffffff"),
+    "price_amd": ("AMD", "AMD", "#d90012", "#ffffff"), "price_gel": ("GEL", "GEL", "#e30613", "#ffffff"),
+    "price_kzt": ("₸", "KZT", "#00afca", "#ffffff"), "price_sar": ("SAR", "SAR", "#006c35", "#ffffff"),
+    "geram18": ("Au", "18K", "#d4a428", "#4a3200"), "geram24": ("Au", "24K", "#d4a428", "#4a3200"),
+    "mesghal": ("Au", "Au", "#d4a428", "#4a3200"), "sekee": ("SEKEH", "SEKEH", "#d4a428", "#4a3200"),
+    "sekeb": ("BAHAR", "BAHAR", "#d4a428", "#4a3200"), "nim": ("NIM", "NIM", "#d4a428", "#4a3200"),
+    "rob": ("ROB", "ROB", "#d4a428", "#4a3200"), "gerami": ("GERAMI", "GERAMI", "#d4a428", "#4a3200"),
+    "silver_999": ("Ag", "Ag", "#aab4c0", "#2c3644"),
+    "BTC": ("B", "BTC", "#f7931a", "#ffffff"), "ETH": ("Ξ", "ETH", "#627eea", "#ffffff"),
+    "USDT": ("₮", "USDT", "#26a17b", "#ffffff"), "TON": ("✈", "TON", "#0098ea", "#ffffff"),
+    "SOL": ("◎", "SOL", "#9945ff", "#ffffff"), "XRP": ("✕", "XRP", "#3d3d3d", "#ffffff"),
+    "DOGE": ("Ð", "DOGE", "#c2a633", "#ffffff"), "BNB": ("BNB", "BNB", "#f0b90b", "#3a2c00"),
+    "TRX": ("TRX", "TRX", "#ff060a", "#ffffff"), "ADA": ("ADA", "ADA", "#0033ad", "#ffffff"),
+    "LTC": ("Ł", "LTC", "#345d9d", "#ffffff"),
+}
+
+
+def _parse_history_closes(payload: Any) -> list[float]:
+    closes: list[float] = []
+    for row in (payload or {}).get("data") or []:
+        if isinstance(row, list) and len(row) > 3:
+            value = _parse_number(row[3])
+            if value:
+                closes.append(value)
+    return list(reversed(closes))
+
+
+async def _fetch_history(slug: str) -> list[float]:
+    """Last 30 daily closes for a TGJU slug, oldest first."""
+    timeout = aiohttp.ClientTimeout(total=20)
+    async with aiohttp.ClientSession(timeout=timeout) as session:
+        async with session.get(
+            f"https://api.tgju.org/v1/market/indicator/summary-table-data/{slug}",
+            params={"lang": "fa", "order_dir": "desc", "start": 0, "length": 30},
+        ) as response:
+            response.raise_for_status()
+            closes = _parse_history_closes(await response.json())
+    if len(closes) < 3:
+        raise RuntimeError(f"short history for {slug}")
+    return closes
+
+
+async def _history_for(key: str, view: dict[str, Any]) -> list[float]:
+    if key in _TGJU_DEFS:
+        slug, live = key, float(view["rial"])
+    elif key == "USDT":
+        slug, live = "price_dollar_rl", float(view["toman"]) * 10
+    elif key in _CRYPTO_HISTORY_SLUGS:
+        slug = _CRYPTO_HISTORY_SLUGS[key]
+        tgju = await _get_tgju_items()
+        dollar_toman = float(tgju["price_dollar_rl"]["price_rial"]) / 10
+        live = float(view["toman"]) / dollar_toman if dollar_toman else 0.0
+    else:
+        return []
+    now = time.monotonic()
+    cached = _HISTORY_CACHE.get(slug)
+    if cached and now - cached[0] < _TTL_SECONDS:
+        points = list(cached[1])
+    else:
+        points = await _fetch_history(slug)
+        _HISTORY_CACHE[slug] = (now, list(points))
+    if live and points and points[-1] != live:
+        points = [*points, live]
+    return points
+
+
+def _emblem_for(key: str) -> tuple[str, str, str, str]:
+    if key in _EMBLEMS:
+        return _EMBLEMS[key]
+    if key.startswith("price_"):
+        code = key.removeprefix("price_").upper()
+        return code, code, "#14b8a6", "#ffffff"
+    return key, key, "#14b8a6", "#ffffff"
+
+
+def _render_live_photo(key: str, history: list[float]) -> bytes:
+    from PIL import Image, ImageDraw, ImageFont
+
+    cache_key = f"{key}:{len(history)}:{history[-1] if history else 0}"
+    now = time.monotonic()
+    cached = _RENDER_CACHE.get(cache_key)
+    if cached and now - cached[0] < _TTL_SECONDS:
+        return cached[1]
+    base = Image.open(_BASE_BANNER).convert("RGBA")
+    width, height = base.size
+    lo, hi = min(history), max(history)
+    pad = (hi - lo) * 0.12 or hi * 0.01 or 1.0
+    lo, hi = lo - pad, hi + pad
+    x0, x1 = int(width * 0.05), int(width * 0.62)
+    y0, y1 = int(height * 0.30), int(height * 0.82)
+    points = [
+        (x0 + (x1 - x0) * i / (len(history) - 1), y1 - (y1 - y0) * (v - lo) / (hi - lo))
+        for i, v in enumerate(history)
+    ]
+    area = Image.new("RGBA", base.size, (0, 0, 0, 0))
+    ImageDraw.Draw(area).polygon(points + [(points[-1][0], y1), (points[0][0], y1)], fill=(30, 200, 180, 46))
+    img = Image.alpha_composite(base, area)
+    glow = Image.new("RGBA", base.size, (0, 0, 0, 0))
+    gd = ImageDraw.Draw(glow)
+    for wdt, alpha in ((16, 36), (8, 80), (4, 200)):
+        gd.line(points, fill=(110, 255, 210, alpha), width=wdt, joint="curve")
+    img = Image.alpha_composite(img, glow)
+    draw = ImageDraw.Draw(img)
+    lx, ly = points[-1]
+    draw.ellipse([lx - 13, ly - 13, lx + 13, ly + 13], fill=(225, 255, 245, 255))
+    symbol, code, accent, fg = _emblem_for(key)
+    cx, cy, r = int(width * 0.79), int(height * 0.40), int(width * 0.135)
+    rgb = tuple(int(accent[i:i + 2], 16) for i in (1, 3, 5))
+    fg_rgb = tuple(int(fg[i:i + 2], 16) for i in (1, 3, 5))
+    draw.ellipse([cx - r + 10, cy - r + 14, cx + r + 10, cy + r + 14], fill=(0, 0, 0, 110))
+    draw.ellipse([cx - r, cy - r, cx + r, cy + r], fill=rgb + (255,),
+                 outline=tuple(int(v * 0.55) for v in rgb) + (255,), width=5)
+    inner = int(r * 0.8)
+    draw.ellipse([cx - inner, cy - inner, cx + inner, cy + inner], outline=(255, 255, 255, 110), width=3)
+    font_path = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
+    try:
+        font = ImageFont.truetype(font_path, int(r * (1.25 if len(symbol) == 1 else 0.62 if len(symbol) <= 3 else 0.45)))
+        label_font = ImageFont.truetype(font_path, int(r * 0.34))
+    except OSError:
+        font = ImageFont.load_default()
+        label_font = font
+    draw.text((cx, cy), symbol, font=font, fill=fg_rgb + (255,), anchor="mm")
+    ly = cy + r + int(height * 0.045)
+    draw.text((cx, ly), code, font=label_font, fill=(235, 245, 255, 255), anchor="mm")
+    bar_w = int(r * 1.15)
+    bar_y = ly + int(height * 0.045)
+    draw.rounded_rectangle([cx - bar_w // 2, bar_y, cx + bar_w // 2, bar_y + 10], radius=5, fill=rgb + (230,))
+    out = io.BytesIO()
+    img.convert("RGB").save(out, format="JPEG", quality=88)
+    data = out.getvalue()
+    _RENDER_CACHE[cache_key] = (now, data)
+    return data
+
+
 def _banner_for(key: str) -> Path:
     specific = _BANNERS_DIR / f"{key}.jpg"
     return specific if specific.is_file() else _BANNER
 
 
-async def _reply_price(message: Message, text: str, key: str) -> None:
+async def _reply_price(message: Message, text: str, key: str, view: dict[str, Any] | None = None) -> None:
     keyboard = _refresh_keyboard(key)
+    if view is not None and key != "all":
+        try:
+            history = await _history_for(key, view)
+            if len(history) >= 3:
+                data = await asyncio.to_thread(_render_live_photo, key, history)
+                await message.reply_photo(
+                    BufferedInputFile(data, filename="price.jpg"), caption=text, reply_markup=keyboard,
+                )
+                return
+        except Exception as exc:  # noqa: BLE001 - fall back to the static banner
+            log.warning("price_live_photo_failed", error=str(exc)[:200])
     banner = _banner_for(key)
     if banner.is_file():
         await message.reply_photo(FSInputFile(banner), caption=text, reply_markup=keyboard)
@@ -376,7 +546,7 @@ async def currency_word(message: Message) -> None:
     if view is None:
         await message.reply("⚠️ قیمت این مورد الان در دسترس نیست.")
         return
-    await _reply_price(message, format_single(view), key)
+    await _reply_price(message, format_single(view), key, view)
 
 
 @router.message(Command("price", "prices", "coin", "coins"))
@@ -392,7 +562,7 @@ async def price_command(message: Message, command: CommandObject) -> None:
             if view is None:
                 await message.reply("⚠️ قیمت این مورد الان در دسترس نیست.")
                 return
-            await _reply_price(message, format_single(view), key)
+            await _reply_price(message, format_single(view), key, view)
             return
         views = await _main_views()
     except Exception as exc:  # noqa: BLE001
@@ -419,9 +589,24 @@ async def price_refresh(query: CallbackQuery) -> None:
         log.warning("price_refresh_failed", error=str(exc)[:200])
         await query.answer("به‌روزرسانی قیمت‌ها ناموفق بود.", show_alert=True)
         return
+    edit_media = getattr(query.message, "edit_media", None)
     edit_caption = getattr(query.message, "edit_caption", None)
     edit_text = getattr(query.message, "edit_text", None)
-    if getattr(query.message, "photo", None) and callable(edit_caption):
+    live_photo: bytes | None = None
+    if getattr(query.message, "photo", None) and callable(edit_media) and key != "all":
+        try:
+            history = await _history_for(key, view)  # type: ignore[possibly-undefined]
+            if len(history) >= 3:
+                live_photo = await asyncio.to_thread(_render_live_photo, key, history)
+        except Exception as exc:  # noqa: BLE001
+            log.warning("price_live_photo_failed", error=str(exc)[:200])
+    if live_photo is not None and callable(edit_media):
+        with suppress(TelegramBadRequest):
+            await edit_media(
+                InputMediaPhoto(media=BufferedInputFile(live_photo, filename="price.jpg"), caption=text),
+                reply_markup=_refresh_keyboard(key),
+            )
+    elif getattr(query.message, "photo", None) and callable(edit_caption):
         with suppress(TelegramBadRequest):
             await edit_caption(text, reply_markup=_refresh_keyboard(key))
     elif callable(edit_text):
