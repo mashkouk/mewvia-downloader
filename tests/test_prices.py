@@ -182,3 +182,35 @@ def test_hourly_change_from_samples() -> None:
 
 def test_parse_klines_closes() -> None:
     assert prices._parse_klines_closes({"c": ["100.5", "bad", "102"]}) == [100.5, 102.0]
+
+
+def test_match_amount_parses_quantities() -> None:
+    assert prices._match_amount("100 دلار") == (100.0, "price_dollar_rl")
+    assert prices._match_amount("۵ طلا") == (5.0, "geram18")
+    assert prices._match_amount("2.5 بیت کوین") == (2.5, "BTC")
+    assert prices._match_amount("۱۰۰۰ یورو چنده") == (1000.0, "price_eur")
+    assert prices._match_amount("دلار ۱۰۰") == (100.0, "price_dollar_rl")
+    assert prices._match_amount("دلار") is None
+    assert prices._match_amount("100") is None
+    assert prices._match_amount("0 دلار") is None
+
+
+def test_format_amount_single_calculates_total() -> None:
+    view = prices._item_view("price_dollar_rl", TGJU_ROWS, {})
+    text = prices.format_amount_single(view, 100.0, -0.2, None)
+
+    assert "۲۸٬۹۵۰٬۰۰۰ تومان" in text
+    assert "۲۸۹٬۵۰۰٬۰۰۰ ریال" in text
+    assert "🧮" in text
+
+
+@pytest.mark.asyncio
+async def test_amount_word_handler_replies_with_total(monkeypatch) -> None:
+    monkeypatch.setattr(prices, "_get_tgju_items", AsyncMock(return_value=dict(TGJU_ROWS)))
+    monkeypatch.setattr(prices, "_fetch_history", AsyncMock(return_value=[2800000.0, 2850000.0, 2895000.0]))
+    message = SimpleNamespace(text="100 دلار", reply=AsyncMock(), reply_photo=AsyncMock())
+
+    await prices.currency_word(message)
+
+    caption = message.reply_photo.await_args.kwargs["caption"]
+    assert "۲۸٬۹۵۰٬۰۰۰ تومان" in caption

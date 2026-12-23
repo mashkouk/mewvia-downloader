@@ -143,6 +143,46 @@ def _match_key(text: str) -> str | None:
     return _ALIASES.get(core)
 
 
+_AMOUNT_RE = re.compile(r"^\s*([0-9۰-۹٠-٩][0-9۰-۹٠-۹٠-٩٬,٫./]*)\s+(.+)$")
+
+
+def _parse_amount(raw: str) -> float | None:
+    text = raw.translate(str.maketrans("۰۱۲۳۴۵۶۷۸۹", "0123456789")).translate(
+        str.maketrans("٠١٢٣٤٥٦٧٨٩", "0123456789"))
+    text = text.replace("٬", "").replace(",", "").replace("٫", ".")
+    if text.count("/") == 1 and "." not in text:
+        text = text.replace("/", ".")
+    try:
+        value = float(text)
+    except ValueError:
+        return None
+    return value if 0 < value <= 1e12 else None
+
+
+def _match_amount(text: str) -> tuple[float, str] | None:
+    """Match «100 دلار» / «۵ طلا» / «دلار ۱۰۰» -> (amount, currency key)."""
+    raw = (text or "").strip()
+    match = _AMOUNT_RE.match(raw)
+    if match:
+        amount = _parse_amount(match.group(1))
+        key = _match_key(match.group(2)) if amount is not None else None
+        if amount is not None and key:
+            return amount, key
+    tail = re.match(r"^(.+?)\s+([0-9۰-۹٠-٩][0-9۰-۹٠-۹٠-٩٬,٫./]*)$", raw)
+    if tail:
+        amount = _parse_amount(tail.group(2))
+        key = _match_key(tail.group(1)) if amount is not None else None
+        if amount is not None and key:
+            return amount, key
+    return None
+
+
+def _fa_amount(value: float) -> str:
+    if float(value).is_integer():
+        return _fa_number(value)
+    return fa_digits(f"{value:,f}".rstrip("0").rstrip(".")).replace(".", "٫")
+
+
 def _fa_number(value: float) -> str:
     return fa_digits(f"{value:,.0f}").replace(",", "٬")
 
@@ -312,6 +352,32 @@ def format_single(
         "",
         f"💰 قیمت: <code>{_fa_number(view['toman'])} تومان</code>",
         f"🏷️ معادل ریالی: <code>{_fa_number(view['rial'])} ریال</code>",
+    ]
+    change24 = change24 if change24 is not None else view.get("change24")
+    if change24 is not None:
+        lines.append("")
+        lines.append(f"⏳ تغییر ۲۴ ساعته: {_pct_text(change24)}")
+    if change1h is not None:
+        lines.append(f"🕐 تغییر ساعتی: {_pct_text(change1h)}")
+    if view.get("high_toman"):
+        lines.append(f"🟢 بیشترین امروز: <code>{_fa_number(view['high_toman'])} تومان</code>")
+    if view.get("low_toman"):
+        lines.append(f"🔴 کمترین امروز: <code>{_fa_number(view['low_toman'])} تومان</code>")
+    if view.get("date"):
+        lines.append(f"🕒 آخرین نرخ ثبت‌شده: <code>{view['date']}</code>")
+    lines.append(f"📡 منبع: {view['source']}")
+    return "\n".join(lines)
+
+
+def format_amount_single(
+    view: dict[str, Any], amount: float, change24: float | None = None, change1h: float | None = None,
+) -> str:
+    lines = [
+        f"{view['emoji']} <b>{view['name']}</b> × <code>{_fa_amount(amount)}</code>",
+        "",
+        f"💰 قیمت واحد: <code>{_fa_number(view['toman'])} تومان</code>",
+        f"🧮 ارزش {_fa_amount(amount)} {view['name']}: <code>{_fa_number(amount * float(view['toman']))} تومان</code>",
+        f"🏷️ معادل ریالی: <code>{_fa_number(amount * float(view['rial']))} ریال</code>",
     ]
     change24 = change24 if change24 is not None else view.get("change24")
     if change24 is not None:
@@ -718,12 +784,13 @@ async def _main_views(*, force: bool = False) -> list[dict[str, Any]]:
 
 class _CurrencyWordFilter(BaseFilter):
     async def __call__(self, message: Message) -> bool:
-        return bool(message.text and _match_key(message.text))
+        return bool(message.text and (_match_key(message.text) or _match_amount(message.text)))
 
 
 @router.message(_CurrencyWordFilter())
 async def currency_word(message: Message) -> None:
-    key = _match_key(message.text or "")
+    amount_match = _match_amount(message.text or "")
+    key = amount_match[1] if amount_match else _match_key(message.text or "")
     if key is None:
         return
     try:
@@ -736,15 +803,21 @@ async def currency_word(message: Message) -> None:
         await message.reply("⚠️ قیمت این مورد الان در دسترس نیست.")
         return
     change24, change1h = await _changes_for(key, view)
-    await _reply_price(message, format_single(view, change24, change1h), key, view)
+    if amount_match:
+        text = format_amount_single(view, amount_match[0], change24, change1h)
+    else:
+        text = format_single(view, change24, change1h)
+    await _reply_price(message, text, key, view)
 
 
 @router.message(Command("price", "prices", "coin", "coins"))
 async def price_command(message: Message, command: CommandObject) -> None:
-    arg = (command.args or "").strip().split()[0] if (command.args or "").strip() else ""
+    full_arg = (command.args or "").strip()
+    arg = full_arg.split()[0] if full_arg else ""
     try:
         if arg:
-            key = _match_key(arg)
+            amount_match = _match_amount(full_arg)
+            key = amount_match[1] if amount_match else _match_key(arg)
             if key is None:
                 await message.reply("⚠️ این ارز پشتیبانی نمی‌شود.\nاسم فارسی ارز را بنویس؛ مثل «دلار» یا «یورو».")
                 return
@@ -753,7 +826,11 @@ async def price_command(message: Message, command: CommandObject) -> None:
                 await message.reply("⚠️ قیمت این مورد الان در دسترس نیست.")
                 return
             change24, change1h = await _changes_for(key, view)
-            await _reply_price(message, format_single(view, change24, change1h), key, view)
+            if amount_match:
+                text = format_amount_single(view, amount_match[0], change24, change1h)
+            else:
+                text = format_single(view, change24, change1h)
+            await _reply_price(message, text, key, view)
             return
         views = await _main_views()
     except Exception as exc:  # noqa: BLE001
