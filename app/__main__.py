@@ -80,6 +80,7 @@ async def main() -> None:
             BotCommand(command="lyrics", description="متن آهنگ"),
             BotCommand(command="shazam", description="تشخیص آهنگ"),
             BotCommand(command="price", description="قیمت ارزها"),
+            BotCommand(command="convert", description="تبدیل مدیا (گیف/استیکر)"),
         ]
         await bot.set_my_commands(commands)
         await bot.set_my_commands(
