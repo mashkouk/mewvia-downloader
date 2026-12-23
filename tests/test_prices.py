@@ -113,3 +113,11 @@ async def test_price_refresh_edits_message(monkeypatch) -> None:
     edited.edit_caption.assert_awaited_once()
     edited.edit_text.assert_not_awaited()
     assert "تومان" in edited.edit_caption.await_args.args[0]
+
+
+def test_per_currency_banners_exist_with_generic_fallback() -> None:
+    dollar = prices._banner_for("price_dollar_rl")
+    assert dollar.name == "price_dollar_rl.jpg"
+    assert dollar.is_file()
+    assert prices._banner_for("BTC").name == "BTC.jpg"
+    assert prices._banner_for("no-such-key").name == "price-banner.jpg"

@@ -96,6 +96,7 @@ _WALLEX_DEFS: dict[str, tuple[str, str, list[str]]] = {
 _MAIN_KEYS = ["price_dollar_rl", "price_eur", "price_gbp", "price_aed", "price_sar",
               "geram18", "sekee", "BTC", "USDT"]
 _BANNER = Path(__file__).resolve().parents[2] / "assets" / "price-banner.jpg"
+_BANNERS_DIR = _BANNER.parent / "prices"
 
 
 def _normalize(text: str) -> str:
@@ -324,10 +325,16 @@ def format_main_list(views: list[dict[str, Any]]) -> str:
     return "\n".join(lines)
 
 
+def _banner_for(key: str) -> Path:
+    specific = _BANNERS_DIR / f"{key}.jpg"
+    return specific if specific.is_file() else _BANNER
+
+
 async def _reply_price(message: Message, text: str, key: str) -> None:
     keyboard = _refresh_keyboard(key)
-    if _BANNER.is_file():
-        await message.reply_photo(FSInputFile(_BANNER), caption=text, reply_markup=keyboard)
+    banner = _banner_for(key)
+    if banner.is_file():
+        await message.reply_photo(FSInputFile(banner), caption=text, reply_markup=keyboard)
     else:
         await message.reply(text, reply_markup=keyboard)
 
