@@ -148,8 +148,8 @@ def _fa_number(value: float) -> str:
 
 
 def _pct_text(change: float) -> str:
-    arrow = "▲" if change >= 0 else "▼"
-    return f"{arrow} {fa_digits(f'{change:+.2f}')}\u200e٪"
+    icon = "📈" if change >= 0 else "📉"
+    return f"{icon} <b>{fa_digits(f'{change:+.2f}')}\u200e٪</b>"
 
 
 def _strip_tags(value: Any) -> str:
@@ -310,21 +310,22 @@ def format_single(
     lines = [
         f"{view['emoji']} <b>{view['name']}</b>",
         "",
-        f"قیمت: <code>{_fa_number(view['toman'])} تومان</code>",
-        f"معادل ریالی: <code>{_fa_number(view['rial'])} ریال</code>",
+        f"💰 قیمت: <code>{_fa_number(view['toman'])} تومان</code>",
+        f"🏷️ معادل ریالی: <code>{_fa_number(view['rial'])} ریال</code>",
     ]
     change24 = change24 if change24 is not None else view.get("change24")
     if change24 is not None:
-        lines.append(f"تغییر ۲۴ ساعته: {_pct_text(change24)}")
+        lines.append("")
+        lines.append(f"⏳ تغییر ۲۴ ساعته: {_pct_text(change24)}")
     if change1h is not None:
-        lines.append(f"تغییر ساعتی: {_pct_text(change1h)}")
+        lines.append(f"🕐 تغییر ساعتی: {_pct_text(change1h)}")
     if view.get("high_toman"):
-        lines.append(f"بیشترین امروز: <code>{_fa_number(view['high_toman'])} تومان</code>")
+        lines.append(f"🔺 بیشترین امروز: <code>{_fa_number(view['high_toman'])} تومان</code>")
     if view.get("low_toman"):
-        lines.append(f"کمترین امروز: <code>{_fa_number(view['low_toman'])} تومان</code>")
+        lines.append(f"🔻 کمترین امروز: <code>{_fa_number(view['low_toman'])} تومان</code>")
     if view.get("date"):
-        lines.append(f"آخرین نرخ ثبت‌شده: <code>{view['date']}</code>")
-    lines.append(f"منبع: {view['source']}")
+        lines.append(f"🕒 آخرین نرخ ثبت‌شده: <code>{view['date']}</code>")
+    lines.append(f"📡 منبع: {view['source']}")
     return "\n".join(lines)
 
 
@@ -332,7 +333,7 @@ def format_main_list(views: list[dict[str, Any]]) -> str:
     lines = ["💰 <b>قیمت‌های بازار ایران</b>", ""]
     for view in views:
         lines.append(f"{view['emoji']} {view['name']}: <code>{_fa_number(view['toman'])} تومان</code>")
-    lines += ["", "برای هر ارز کافی است فقط اسمش را بنویسی؛ مثل «دلار»."]
+    lines += ["", "💡 برای هر ارز کافی است فقط اسمش را بنویسی؛ مثل «دلار»."]
     return "\n".join(lines)
 
 
