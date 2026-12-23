@@ -27,7 +27,7 @@ from app.core.units import fa_digits
 log = get_logger(__name__)
 router = Router(name="prices")
 
-_TGJU_CATEGORIES = (28070, 91818, 28068, 91820, 92055)
+_TGJU_CATEGORIES = (28070, 91818, 28068, 91820, 92055, 28076, 6811, 6808, 6805)
 _TTL_SECONDS = 60
 _tgju_cache: dict[str, Any] = {"at": 0.0, "items": {}}
 _wallex_cache: dict[str, Any] = {"at": 0.0, "items": {}}
@@ -82,7 +82,56 @@ _TGJU_DEFS: dict[str, tuple[str, str, list[str]]] = {
     "rob": ("ربع سکه", "🪙", ["ربع سکه"]),
     "gerami": ("سکه گرمی", "🪙", ["سکه گرمی"]),
     "silver_999": ("نقره ۹۹۹", "🥈", ["نقره", "نقره 999", "نقره ۹۹۹"]),
+    "ons": ("انس طلا", "🥇", ["انس طلا", "اونس طلا", "انس", "xau"]),
+    "silver": ("انس نقره", "🥈", ["انس نقره", "اونس نقره", "xag"]),
+    "platinum": ("پلاتین", "💠", ["پلاتین", "pt"]),
+    "palladium": ("پالادیوم", "💠", ["پالادیوم", "pd"]),
+    "energy-brent-oil": ("نفت برنت", "🛢️", ["نفت", "نفت برنت", "برنت", "brent"]),
+    "energy-crude-oil": ("نفت خام آمریکا", "🛢️", ["نفت خام", "نفت آمریکا", "wti"]),
+    "energy_natural_gas": ("گاز طبیعی", "🔥", ["گاز طبیعی", "گاز", "natgas"]),
+    "basemetal-london-copper": ("مس", "🟠", ["مس", "مس لندن", "copper"]),
+    "basemetal-aluminum": ("آلومینیوم", "💱", ["آلومینیوم", "آلومینیم", "aluminum"]),
+    "basemetal-zinc": ("روی", "💱", ["روی", "zinc"]),
+    "basemetal-nickel": ("نیکل", "💱", ["نیکل", "nickel"]),
+    "basemetal-lead": ("سرب", "💱", ["سرب", "lead"]),
+    "basemetal-tin": ("قلع", "💱", ["قلع", "tin"]),
+    "basemetal-iron-ore": ("سنگ آهن", "⛰️", ["سنگ آهن", "iron ore"]),
+    "basemetal-steel": ("فولاد", "🏭", ["فولاد", "steel"]),
+    "commodities-us-sugar": ("شکر", "💱", ["شکر", "sugar"]),
+    "commodities-us-cotton": ("پنبه", "💱", ["پنبه", "cotton"]),
+    "commodities-us-coffee": ("قهوه", "☕", ["قهوه", "coffee"]),
+    "commodities-us-cocoa": ("کاکائو", "🍫", ["کاکائو", "cocoa"]),
+    "commodities-lumber": ("الوار", "🌲", ["الوار", "lumber"]),
+    "commodities-tea": ("چای", "🍵", ["چای", "tea"]),
+    "commodities-orange-juice": ("آب پرتقال", "🍊", ["آب پرتقال", "orange juice"]),
 }
+
+# TGJU global items are quoted in USD: slug -> (unit label, divisor to USD)
+_GLOBAL_USD: dict[str, tuple[str, float]] = {
+    "ons": ("هر اونس تروی", 1), "silver": ("هر اونس تروی", 1),
+    "platinum": ("هر اونس تروی", 1), "palladium": ("هر اونس تروی", 1),
+    "energy-brent-oil": ("هر بشکه", 1), "energy-crude-oil": ("هر بشکه", 1),
+    "energy_natural_gas": ("هر میلیون BTU", 1),
+    "basemetal-london-copper": ("هر تن", 1), "basemetal-aluminum": ("هر تن", 1),
+    "basemetal-zinc": ("هر تن", 1), "basemetal-nickel": ("هر تن", 1),
+    "basemetal-lead": ("هر تن", 1), "basemetal-tin": ("هر تن", 1),
+    "basemetal-iron-ore": ("هر تن", 1), "basemetal-steel": ("هر تن", 1),
+    "commodities-us-sugar": ("هر پوند", 100), "commodities-us-cotton": ("هر پوند", 100),
+    "commodities-us-coffee": ("هر پوند", 100), "commodities-us-cocoa": ("هر پوند", 100),
+    "commodities-lumber": ("هر واحد", 1), "commodities-tea": ("هر کیلوگرم", 100),
+    "commodities-orange-juice": ("هر پوند", 100),
+}
+_STEEL_DEFS: dict[str, tuple[str, str, list[str]]] = {
+    "steel_rebar12": ("میلگرد ۱۲", "🏗️", ["آهن", "میلگرد", "میلگرد ۱۲", "rebar"]),
+    "steel_beam16": ("تیرآهن ۱۶", "🏗️", ["تیرآهن", "تیرآهن ۱۶", "beam"]),
+    "steel_sheet3": ("ورق سیاه ۳ میل", "🏗️", ["ورق", "ورق سیاه", "ورق سیاه ۳ میل"]),
+}
+_STEEL_PAGES = {
+    "steel_rebar12": ("https://alanchand.com/steel-price/rebar", "میلگرد ۱۲"),
+    "steel_beam16": ("https://alanchand.com/steel-price/beam", "تیرآهن ۱۶"),
+    "steel_sheet3": ("https://alanchand.com/steel-price/black-sheet", "ورق سیاه ۳ میل"),
+}
+_steel_cache: dict[str, Any] = {"at": 0.0, "items": {}}
 _WALLEX_DEFS: dict[str, tuple[str, str, list[str]]] = {
     "BTC": ("بیت‌کوین", "₿", ["بیت کوین", "بیتکوین", "btc"]),
     "ETH": ("اتریوم", "Ξ", ["اتریوم", "eth"]),
@@ -122,6 +171,9 @@ def _build_alias_index() -> dict[str, str]:
         index[_normalize(base)] = base
         for alias in aliases:
             index[_normalize(alias)] = base
+    for steel_key, (_name, _emoji, aliases) in _STEEL_DEFS.items():
+        for alias in aliases:
+            index[_normalize(alias)] = steel_key
     return index
 
 
@@ -175,6 +227,10 @@ def _match_amount(text: str) -> tuple[float, str] | None:
         if amount is not None and key:
             return amount, key
     return None
+
+
+def _fa_usd(value: float) -> str:
+    return fa_digits(f"{value:,.2f}").replace(",", "٬")
 
 
 def _fa_amount(value: float) -> str:
@@ -314,6 +370,25 @@ def _item_view(key: str, tgju: dict[str, Any], wallex: dict[str, Any]) -> dict[s
         if not raw:
             return None
         name, emoji, _aliases = _TGJU_DEFS[key]
+        if key in _GLOBAL_USD:
+            unit, divisor = _GLOBAL_USD[key]
+            dollar_toman = float((tgju.get("price_dollar_rl") or {}).get("price_rial") or 0) / 10
+            usd = float(raw["price_rial"]) / divisor
+            rate = dollar_toman or 1.0
+            return {
+                "key": key,
+                "name": name,
+                "emoji": emoji,
+                "toman": usd * rate,
+                "rial": usd * rate * 10,
+                "usd": usd,
+                "unit": unit,
+                "high_toman": (float(raw["high_rial"]) / divisor * rate) if raw.get("high_rial") else None,
+                "low_toman": (float(raw["low_rial"]) / divisor * rate) if raw.get("low_rial") else None,
+                "change24": None,
+                "date": raw.get("date") or "",
+                "source": "TGJU",
+            }
         return {
             "key": key,
             "name": name,
@@ -353,6 +428,8 @@ def format_single(
         f"💰 قیمت: <code>{_fa_number(view['toman'])} تومان</code>",
         f"🏷️ معادل ریالی: <code>{_fa_number(view['rial'])} ریال</code>",
     ]
+    if view.get("usd"):
+        lines.append(f"🌍 قیمت دلاری: <code>${_fa_usd(view['usd'])}</code> {view.get('unit', '')}".rstrip())
     change24 = change24 if change24 is not None else view.get("change24")
     if change24 is not None:
         lines.append("")
@@ -379,6 +456,8 @@ def format_amount_single(
         f"🧮 ارزش {_fa_amount(amount)} {view['name']}: <code>{_fa_number(amount * float(view['toman']))} تومان</code>",
         f"🏷️ معادل ریالی: <code>{_fa_number(amount * float(view['rial']))} ریال</code>",
     ]
+    if view.get("usd"):
+        lines.append(f"🌍 قیمت دلاری واحد: <code>${_fa_usd(view['usd'])}</code> {view.get('unit', '')}".rstrip())
     change24 = change24 if change24 is not None else view.get("change24")
     if change24 is not None:
         lines.append("")
@@ -441,6 +520,25 @@ _EMBLEMS: dict[str, tuple[str, str, str, str]] = {
 }
 
 
+_EMBLEMS.update({
+    "ons": ("Au", "XAU", "#d4a428", "#4a3200"), "silver": ("Ag", "XAG", "#aab4c0", "#2c3644"),
+    "platinum": ("Pt", "PT", "#7dd3d8", "#173a3e"), "palladium": ("Pd", "PD", "#cfd6dd", "#333333"),
+    "energy-brent-oil": ("Brent", "BRENT", "#1f3a5f", "#ffffff"), "energy-crude-oil": ("WTI", "WTI", "#264653", "#ffffff"),
+    "energy_natural_gas": ("NG", "NG", "#3a86ff", "#ffffff"),
+    "basemetal-london-copper": ("Cu", "LME", "#b87333", "#ffffff"), "basemetal-aluminum": ("Al", "ALU", "#8fa3b8", "#ffffff"),
+    "basemetal-zinc": ("Zn", "ZN", "#7d8590", "#ffffff"), "basemetal-nickel": ("Ni", "NI", "#9aa5b1", "#ffffff"),
+    "basemetal-lead": ("Pb", "PB", "#5d6d7e", "#ffffff"), "basemegal-tin": ("Sn", "SN", "#95a5a6", "#ffffff"),
+    "basemetal-tin": ("Sn", "SN", "#95a5a6", "#ffffff"), "basemetal-iron-ore": ("Fe", "IRON", "#8a5a44", "#ffffff"),
+    "basemetal-steel": ("Fe", "STEEL", "#8a8f98", "#ffffff"),
+    "commodities-us-sugar": ("Su", "SUGAR", "#e8e3d9", "#6b5d3f"), "commodities-us-cotton": ("Ct", "COTTON", "#f2ede4", "#6b6250"),
+    "commodities-us-coffee": ("Cf", "COFFEE", "#6f4e37", "#ffffff"), "commodities-us-cocoa": ("Cc", "COCOA", "#5d3a1a", "#ffffff"),
+    "commodities-lumber": ("Lm", "LUMBER", "#8a6d3b", "#ffffff"), "commodities-tea": ("Te", "TEA", "#7fb069", "#ffffff"),
+    "commodities-orange-juice": ("OJ", "OJ", "#ff8c42", "#ffffff"),
+    "steel_rebar12": ("Fe", "REBAR", "#8a8f98", "#ffffff"), "steel_beam16": ("Bm", "BEAM", "#8a8f98", "#ffffff"),
+    "steel_sheet3": ("Sh", "SHEET", "#8a8f98", "#ffffff"),
+})
+
+
 def _parse_history_closes(payload: Any) -> list[float]:
     closes: list[float] = []
     for row in (payload or {}).get("data") or []:
@@ -468,7 +566,8 @@ async def _fetch_history(slug: str) -> list[float]:
 
 async def _history_for(key: str, view: dict[str, Any]) -> list[float]:
     if key in _TGJU_DEFS:
-        slug, live = key, float(view["rial"])
+        slug = key
+        live = float(view["usd"]) if view.get("usd") else float(view["rial"])
     elif key == "USDT":
         slug, live = "price_dollar_rl", float(view["toman"]) * 10
     elif key in _CRYPTO_HISTORY_SLUGS:
@@ -783,8 +882,79 @@ async def _changes_for(key: str, view: dict[str, Any]) -> tuple[float | None, fl
     return change24, _hourly_change(key, current)
 
 
+def _parse_steel_row(text: str, label: str) -> dict[str, Any] | None:
+    idx = text.find(label)
+    if idx < 0:
+        return None
+    raw_tokens = re.findall(r"[۰-۹0-9][۰-۹0-9,]*[۰-۹0-9]", text[idx + len(label): idx + len(label) + 300])
+    tokens = [t for t in raw_tokens if "," in t or len(t.replace(",", "")) >= 4]
+    if len(tokens) < 1:
+        return None
+
+    def num(token: str) -> float:
+        return float(token.translate(str.maketrans("۰۱۲۳۴۵۶۷۸۹", "0123456789")).replace(",", ""))
+
+    price = num(tokens[0])
+    return {
+        "toman": price,
+        "low_toman": num(tokens[1]) if len(tokens) > 1 else None,
+        "high_toman": num(tokens[2]) if len(tokens) > 2 else None,
+    }
+
+
+async def _fetch_steel_items() -> dict[str, dict[str, Any]]:
+    timeout = aiohttp.ClientTimeout(total=20)
+    items: dict[str, dict[str, Any]] = {}
+    async with aiohttp.ClientSession(timeout=timeout, headers={"User-Agent": "Mozilla/5.0"}) as session:
+        async def fetch(key: str) -> None:
+            url, label = _STEEL_PAGES[key]
+            async with session.get(url) as response:
+                response.raise_for_status()
+                html = await response.text()
+            text = re.sub(r"\s+", " ", unescape(_TAG_RE.sub(" ", html)))
+            parsed = _parse_steel_row(text, label)
+            if parsed:
+                name, emoji, _aliases = _STEEL_DEFS[key]
+                items[key] = {"name": name, "emoji": emoji, **parsed}
+
+        await asyncio.gather(*(fetch(k) for k in _STEEL_PAGES), return_exceptions=True)
+    if not items:
+        raise RuntimeError("empty steel response")
+    return items
+
+
+async def _get_steel_items(*, force: bool = False) -> dict[str, dict[str, Any]]:
+    now = time.monotonic()
+    if not force and _steel_cache["items"] and now - float(_steel_cache["at"]) < _TTL_SECONDS:
+        return dict(_steel_cache["items"])
+    items = await _fetch_steel_items()
+    _steel_cache.update(at=now, items=items)
+    return items
+
+
+def _steel_view(key: str, steel: dict[str, Any]) -> dict[str, Any] | None:
+    raw = steel.get(key)
+    if not raw:
+        return None
+    return {
+        "key": key,
+        "name": raw["name"],
+        "emoji": raw["emoji"],
+        "toman": float(raw["toman"]),
+        "rial": float(raw["toman"]) * 10,
+        "high_toman": raw.get("high_toman"),
+        "low_toman": raw.get("low_toman"),
+        "change24": None,
+        "date": "",
+        "source": "الان‌چند",
+        "unit": "هر کیلوگرم",
+    }
+
+
 async def _resolve_view(key: str, *, force: bool = False) -> dict[str, Any] | None:
-    if key in _TGJU_DEFS:
+    if key in _STEEL_DEFS:
+        view = _steel_view(key, await _get_steel_items(force=force))
+    elif key in _TGJU_DEFS:
         view = _item_view(key, await _get_tgju_items(force=force), {})
     else:
         view = _item_view(key, {}, await _get_wallex_items(force=force))

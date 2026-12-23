@@ -221,3 +221,32 @@ def test_render_usdt_photo_uses_fallback_glyph_font() -> None:
     assert "₮" in prices._EMBLEM_FALLBACK_CHARS
     data = prices._render_live_photo("USDT", {"name": "تتر", "toman": 291200.0}, [280000.0, 285000.0, 291200.0])
     assert data[:2] == b"\xff\xd8"
+
+
+def test_commodity_word_matching() -> None:
+    assert prices._match_key("نفت") == "energy-brent-oil"
+    assert prices._match_key("مس") == "basemetal-london-copper"
+    assert prices._match_key("آهن") == "steel_rebar12"
+    assert prices._match_key("میلگرد") == "steel_rebar12"
+    assert prices._match_key("انس طلا") == "ons"
+    assert prices._match_key("نقره") == "silver_999"
+
+
+def test_global_item_view_converts_usd_to_toman() -> None:
+    tgju = {
+        "price_dollar_rl": {"name": "دلار", "price_rial": 2895000},
+        "energy-brent-oil": {"name": "نفت برنت", "price_rial": 90.729, "high_rial": 93.0, "low_rial": 89.0, "date": "۱ دی"},
+    }
+    view = prices._item_view("energy-brent-oil", tgju, {})
+    assert view["usd"] == pytest.approx(90.729)
+    assert view["toman"] == pytest.approx(90.729 * 289500)
+    text = prices.format_single(view)
+    assert "قیمت دلاری" in text and "هر بشکه" in text
+
+
+def test_parse_steel_row() -> None:
+    text = "میلگرد ۱۲ ۱۱۰,۸۲۰ ۰.۰۰٪ ۱۰۶,۳۶۰ ۱۳۵,۹۵۰ ۱,۱۸۲,۴۴۹"
+    parsed = prices._parse_steel_row(text, "میلگرد ۱۲")
+    assert parsed["toman"] == 110820
+    assert parsed["low_toman"] == 106360
+    assert parsed["high_toman"] == 135950
