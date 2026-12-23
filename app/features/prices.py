@@ -31,6 +31,8 @@ _TGJU_CATEGORIES = (28070, 91818, 28068, 91820, 92055)
 _TTL_SECONDS = 60
 _tgju_cache: dict[str, Any] = {"at": 0.0, "items": {}}
 _wallex_cache: dict[str, Any] = {"at": 0.0, "items": {}}
+_samples: dict[str, list[tuple[float, float]]] = {}
+_klines_cache: dict[str, tuple[float, list[float]]] = {}
 _TAG_RE = re.compile(r"<[^>]+>")
 _SLUG_RE = re.compile(r"profile/([^\"/]+)")
 
@@ -302,15 +304,20 @@ def _item_view(key: str, tgju: dict[str, Any], wallex: dict[str, Any]) -> dict[s
     }
 
 
-def format_single(view: dict[str, Any]) -> str:
+def format_single(
+    view: dict[str, Any], change24: float | None = None, change1h: float | None = None,
+) -> str:
     lines = [
         f"{view['emoji']} <b>{view['name']}</b>",
         "",
         f"قیمت: <code>{_fa_number(view['toman'])} تومان</code>",
         f"معادل ریالی: <code>{_fa_number(view['rial'])} ریال</code>",
     ]
-    if view.get("change24") is not None:
-        lines.append(f"تغییر ۲۴ ساعته: {_pct_text(view['change24'])}")
+    change24 = change24 if change24 is not None else view.get("change24")
+    if change24 is not None:
+        lines.append(f"تغییر ۲۴ ساعته: {_pct_text(change24)}")
+    if change1h is not None:
+        lines.append(f"تغییر ساعتی: {_pct_text(change1h)}")
     if view.get("high_toman"):
         lines.append(f"بیشترین امروز: <code>{_fa_number(view['high_toman'])} تومان</code>")
     if view.get("low_toman"):
@@ -619,10 +626,87 @@ def _refresh_keyboard(key: str = "all") -> InlineKeyboardMarkup:
     ]])
 
 
+def _record_sample(key: str, toman: float) -> None:
+    now = time.monotonic()
+    samples = [s for s in _samples.get(key, []) if now - s[0] <= 90_000]
+    samples.append((now, float(toman)))
+    _samples[key] = samples[-3600:]
+
+
+def _hourly_change(key: str, current_toman: float) -> float | None:
+    samples = _samples.get(key) or []
+    if len(samples) < 2:
+        return None
+    now = time.monotonic()
+    target = now - 3600
+    ts, price = min(samples, key=lambda s: abs(s[0] - target))
+    if price <= 0 or abs(ts - target) > 600:
+        return None
+    return (float(current_toman) - price) / price * 100
+
+
+def _parse_klines_closes(payload: Any) -> list[float]:
+    closes: list[float] = []
+    for value in (payload or {}).get("c") or []:
+        try:
+            closes.append(float(value))
+        except (TypeError, ValueError):
+            continue
+    return closes
+
+
+async def _wallex_klines(symbol: str) -> list[float]:
+    now_mono = time.monotonic()
+    cached = _klines_cache.get(symbol)
+    if cached and now_mono - cached[0] < _TTL_SECONDS:
+        return list(cached[1])
+    to_ts = int(time.time())
+    timeout = aiohttp.ClientTimeout(total=15)
+    async with aiohttp.ClientSession(timeout=timeout) as session:
+        async with session.get(
+            "https://api.wallex.ir/v1/klines",
+            params={"symbol": f"{symbol}TMN", "resolution": "60", "from": to_ts - 25 * 3600, "to": to_ts},
+        ) as response:
+            response.raise_for_status()
+            closes = _parse_klines_closes(await response.json())
+    _klines_cache[symbol] = (now_mono, list(closes))
+    return closes
+
+
+async def _changes_for(key: str, view: dict[str, Any]) -> tuple[float | None, float | None]:
+    """Return (24h %, 1h %) using the best source available for this item."""
+    current = float(view["toman"])
+    if key in _WALLEX_DEFS:
+        change24 = view.get("change24")
+        change1h = None
+        try:
+            closes = await _wallex_klines(key)
+        except Exception as exc:  # noqa: BLE001
+            log.warning("wallex_klines_failed", error=str(exc)[:200])
+            closes = []
+        if len(closes) >= 2 and closes[-2]:
+            change1h = (closes[-1] - closes[-2]) / closes[-2] * 100
+        if change24 is None and len(closes) >= 25 and closes[0]:
+            change24 = (closes[-1] - closes[0]) / closes[0] * 100
+        return change24, change1h
+    change24 = None
+    try:
+        history = await _history_for(key, view)
+        if len(history) >= 2 and history[-2]:
+            change24 = (history[-1] - history[-2]) / history[-2] * 100
+    except Exception as exc:  # noqa: BLE001
+        log.warning("price_history_failed", error=str(exc)[:200])
+    return change24, _hourly_change(key, current)
+
+
 async def _resolve_view(key: str, *, force: bool = False) -> dict[str, Any] | None:
     if key in _TGJU_DEFS:
-        return _item_view(key, await _get_tgju_items(force=force), {})
-    return _item_view(key, {}, await _get_wallex_items(force=force))
+        view = _item_view(key, await _get_tgju_items(force=force), {})
+    else:
+        view = _item_view(key, {}, await _get_wallex_items(force=force))
+    if view is not None:
+        _record_sample(key, float(view["toman"]))
+    return view
 
 
 async def _main_views(*, force: bool = False) -> list[dict[str, Any]]:
@@ -650,7 +734,8 @@ async def currency_word(message: Message) -> None:
     if view is None:
         await message.reply("⚠️ قیمت این مورد الان در دسترس نیست.")
         return
-    await _reply_price(message, format_single(view), key, view)
+    change24, change1h = await _changes_for(key, view)
+    await _reply_price(message, format_single(view, change24, change1h), key, view)
 
 
 @router.message(Command("price", "prices", "coin", "coins"))
@@ -666,7 +751,8 @@ async def price_command(message: Message, command: CommandObject) -> None:
             if view is None:
                 await message.reply("⚠️ قیمت این مورد الان در دسترس نیست.")
                 return
-            await _reply_price(message, format_single(view), key, view)
+            change24, change1h = await _changes_for(key, view)
+            await _reply_price(message, format_single(view, change24, change1h), key, view)
             return
         views = await _main_views()
     except Exception as exc:  # noqa: BLE001
@@ -688,7 +774,8 @@ async def price_refresh(query: CallbackQuery) -> None:
             if view is None:
                 await query.answer("قیمت این مورد الان در دسترس نیست.", show_alert=True)
                 return
-            text = format_single(view)
+            change24, change1h = await _changes_for(key, view)
+            text = format_single(view, change24, change1h)
     except Exception as exc:  # noqa: BLE001
         log.warning("price_refresh_failed", error=str(exc)[:200])
         await query.answer("به‌روزرسانی قیمت‌ها ناموفق بود.", show_alert=True)

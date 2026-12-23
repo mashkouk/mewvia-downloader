@@ -77,10 +77,13 @@ async def test_price_command_single_and_list(monkeypatch) -> None:
     monkeypatch.setattr(prices, "_get_tgju_items", AsyncMock(return_value=dict(TGJU_ROWS)))
     monkeypatch.setattr(prices, "_get_wallex_items", AsyncMock(return_value=dict(WALLEX_ROWS)))
     monkeypatch.setattr(prices, "_fetch_history", AsyncMock(return_value=[45000.0, 46000.0, 47169.0]))
+    monkeypatch.setattr(prices, "_changes_for", AsyncMock(return_value=(3.11, 0.42)))
 
     single = SimpleNamespace(reply=AsyncMock(), reply_photo=AsyncMock())
     await prices.price_command(single, SimpleNamespace(args="btc"))
     assert "بیت‌کوین" in single.reply_photo.await_args.kwargs["caption"]
+    assert "تغییر ۲۴ ساعته" in single.reply_photo.await_args.kwargs["caption"]
+    assert "تغییر ساعتی" in single.reply_photo.await_args.kwargs["caption"]
     assert "تومان" in single.reply_photo.await_args.kwargs["caption"]
 
     listing = SimpleNamespace(reply=AsyncMock(), reply_photo=AsyncMock())
@@ -108,6 +111,7 @@ async def test_price_refresh_edits_message(monkeypatch) -> None:
     monkeypatch.setattr(prices, "_get_wallex_items", AsyncMock(return_value=dict(WALLEX_ROWS)))
     assert prices._BANNER.is_file()
     monkeypatch.setattr(prices, "_fetch_history", AsyncMock(return_value=[2800000.0, 2895000.0, 2900000.0]))
+    monkeypatch.setattr(prices, "_changes_for", AsyncMock(return_value=(-0.2, 0.05)))
     edited = SimpleNamespace(
         photo=[object()], edit_caption=AsyncMock(), edit_text=AsyncMock(), edit_media=AsyncMock(),
     )
@@ -152,3 +156,28 @@ def test_render_live_photo_returns_jpeg() -> None:
     )
     assert data[:2] == b"\xff\xd8"
     assert len(data) > 5000
+
+
+def test_format_single_shows_24h_before_hourly() -> None:
+    view = prices._item_view("price_dollar_rl", TGJU_ROWS, {})
+    text = prices.format_single(view, -0.2, 0.05)
+    assert text.index("تغییر ۲۴ ساعته") < text.index("تغییر ساعتی")
+    assert "-۰.۲۰" in text and "+۰.۰۵" in text
+
+
+def test_hourly_change_from_samples() -> None:
+    import time as _time
+
+    now = _time.monotonic()
+    prices._samples["price_dollar_rl"] = [(now - 3600, 100.0), (now, 110.0)]
+    try:
+        assert prices._hourly_change("price_dollar_rl", 110.0) == pytest.approx(10.0)
+        assert prices._hourly_change("price_dollar_rl", 105.0) == pytest.approx(5.0)
+        prices._samples["price_dollar_rl"] = [(now - 7200, 100.0), (now, 110.0)]
+        assert prices._hourly_change("price_dollar_rl", 110.0) is None
+    finally:
+        prices._samples.pop("price_dollar_rl", None)
+
+
+def test_parse_klines_closes() -> None:
+    assert prices._parse_klines_closes({"c": ["100.5", "bad", "102"]}) == [100.5, 102.0]
