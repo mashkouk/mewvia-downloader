@@ -1,144 +1,403 @@
-"""Public crypto prices via Binance: ``/price [symbol]`` in private chats and groups."""
+"""Live Iranian-market prices (Toman) via TGJU + Wallex.
+
+Triggers in any chat when a message is just a currency name (e.g. «دلار» or
+«قیمت یورو چنده؟»), plus the ``/price [symbol]`` command.
+"""
 
 from __future__ import annotations
 
-import json
+import asyncio
+import re
 import time
 from contextlib import suppress
-from datetime import datetime, timezone
+from html import unescape
 from typing import Any
 
 import aiohttp
 from aiogram import F, Router
 from aiogram.exceptions import TelegramBadRequest
-from aiogram.filters import Command, CommandObject
+from aiogram.filters import BaseFilter, Command, CommandObject
 from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
 
 from app.core.logging import get_logger
+from app.core.units import fa_digits
 
 log = get_logger(__name__)
 router = Router(name="prices")
 
-SYMBOLS = ["BTC", "ETH", "TON", "BNB", "SOL", "XRP", "DOGE", "TRX"]
+_TGJU_CATEGORIES = (28070, 91818, 28068, 91820, 92055)
 _TTL_SECONDS = 60
-_cache: dict[str, Any] = {"at": 0.0, "rows": []}
+_tgju_cache: dict[str, Any] = {"at": 0.0, "items": {}}
+_wallex_cache: dict[str, Any] = {"at": 0.0, "items": {}}
+_TAG_RE = re.compile(r"<[^>]+>")
+_SLUG_RE = re.compile(r"profile/([^\"/]+)")
+
+# key -> (display name, emoji, aliases). TGJU items are keyed by profile slug,
+# crypto items by their Wallex base symbol.
+_TGJU_DEFS: dict[str, tuple[str, str, list[str]]] = {
+    "price_dollar_rl": ("دلار آمریکا", "💵", ["دلار", "دلار امریکا", "دلار آمریکا", "دلار آزاد", "usd"]),
+    "price_eur": ("یورو", "💶", ["یورو", "eur"]),
+    "price_aed": ("درهم امارات", "💴", ["درهم", "درهم امارات", "aed"]),
+    "price_gbp": ("پوند انگلیس", "💷", ["پوند", "پوند انگلیس", "gbp"]),
+    "price_try": ("لیر ترکیه", "💱", ["لیر", "لیر ترکیه", "try"]),
+    "price_chf": ("فرانک سوئیس", "💱", ["فرانک", "فرانک سوئیس", "فرانک سوییس", "chf"]),
+    "price_cny": ("یوان چین", "💱", ["یوان", "یوان چین", "cny"]),
+    "price_jpy": ("ین ژاپن", "💱", ["ین", "ین ژاپن", "jpy"]),
+    "price_krw": ("وون کره جنوبی", "💱", ["وون", "وون کره", "krw"]),
+    "price_cad": ("دلار کانادا", "💱", ["دلار کانادا", "cad"]),
+    "price_aud": ("دلار استرالیا", "💱", ["دلار استرالیا", "aud"]),
+    "price_nzd": ("دلار نیوزیلند", "💱", ["دلار نیوزیلند", "nzd"]),
+    "price_sgd": ("دلار سنگاپور", "💱", ["دلار سنگاپور", "sgd"]),
+    "price_inr": ("روپیه هند", "💱", ["روپیه هند", "روپیه", "inr"]),
+    "price_pkr": ("روپیه پاکستان", "💱", ["روپیه پاکستان", "pkr"]),
+    "price_iqd": ("دینار عراق", "💱", ["دینار عراق", "دینار", "iqd"]),
+    "price_syp": ("لیر سوریه", "💱", ["لیر سوریه", "syp"]),
+    "price_afn": ("افغانی", "💱", ["افغانی", "afn"]),
+    "price_dkk": ("کرون دانمارک", "💱", ["کرون دانمارک", "dkk"]),
+    "price_sek": ("کرون سوئد", "💱", ["کرون سوئد", "sek"]),
+    "price_nok": ("کرون نروژ", "💱", ["کرون نروژ", "nok"]),
+    "price_qar": ("ریال قطر", "💱", ["ریال قطر", "qar"]),
+    "price_omr": ("ریال عمان", "💱", ["ریال عمان", "omr"]),
+    "price_kwd": ("دینار کویت", "💱", ["دینار کویت", "kwd"]),
+    "price_bhd": ("دینار بحرین", "💱", ["دینار بحرین", "bhd"]),
+    "price_myr": ("رینگیت مالزی", "💱", ["رینگیت", "رینگیت مالزی", "myr"]),
+    "price_thb": ("بات تایلند", "💱", ["بات", "بات تایلند", "thb"]),
+    "price_hkd": ("دلار هنگ کنگ", "💱", ["دلار هنگ کنگ", "hkd"]),
+    "price_rub": ("روبل روسیه", "💱", ["روبل", "روبل روسیه", "rub"]),
+    "price_azn": ("منات آذربایجان", "💱", ["منات", "منات آذربایجان", "azn"]),
+    "price_amd": ("درام ارمنستان", "💱", ["درام", "درام ارمنستان", "amd"]),
+    "price_gel": ("لاری گرجستان", "💱", ["لاری", "لاری گرجستان", "gel"]),
+    "price_kzt": ("تنگه قزاقستان", "💱", ["تنگه", "kzt"]),
+    "price_sar": ("ریال عربستان", "💱", ["ریال عربستان", "ریال سعودی", "ریال", "sar"]),
+    "geram18": ("طلای ۱۸ عیار", "🥇", ["طلا", "طلای 18", "طلای ۱۸", "طلای هجده", "گرم طلا", "طلای 18 عیار", "طلای ۱۸ عیار"]),
+    "geram24": ("طلای ۲۴ عیار", "🥇", ["طلای 24", "طلای ۲۴", "طلای 24 عیار", "طلای ۲۴ عیار"]),
+    "mesghal": ("مثقال طلا", "🥇", ["مثقال", "مثقال طلا"]),
+    "sekee": ("سکه امامی", "🪙", ["سکه", "سکه امامی"]),
+    "sekeb": ("سکه بهار آزادی", "🪙", ["سکه بهار آزادی", "بهار آزادی"]),
+    "nim": ("نیم سکه", "🪙", ["نیم سکه"]),
+    "rob": ("ربع سکه", "🪙", ["ربع سکه"]),
+    "gerami": ("سکه گرمی", "🪙", ["سکه گرمی"]),
+    "silver_999": ("نقره ۹۹۹", "🥈", ["نقره", "نقره 999", "نقره ۹۹۹"]),
+}
+_WALLEX_DEFS: dict[str, tuple[str, str, list[str]]] = {
+    "BTC": ("بیت‌کوین", "₿", ["بیت کوین", "بیتکوین", "btc"]),
+    "ETH": ("اتریوم", "Ξ", ["اتریوم", "eth"]),
+    "USDT": ("تتر", "₮", ["تتر", "usdt"]),
+    "TON": ("تن کوین", "💎", ["تن کوین", "تون کوین", "ton"]),
+    "SOL": ("سولانا", "◎", ["سولانا", "sol"]),
+    "XRP": ("ریپل", "✕", ["ریپل", "xrp"]),
+    "DOGE": ("دوج کوین", "Ð", ["دوج کوین", "دوج", "doge"]),
+    "BNB": ("بایننس کوین", "💱", ["بایننس کوین", "bnb"]),
+    "TRX": ("ترون", "💱", ["ترون", "trx"]),
+    "ADA": ("کاردانو", "💱", ["کاردانو", "ada"]),
+    "LTC": ("لایت کوین", "💱", ["لایت کوین", "ltc"]),
+}
+_MAIN_KEYS = ["price_dollar_rl", "price_eur", "price_gbp", "price_aed", "price_sar",
+              "geram18", "sekee", "BTC", "USDT"]
 
 
-def _fmt_price(price: float) -> str:
-    if price >= 1000:
-        return f"{price:,.2f}"
-    text = f"{price:,.4f}"
-    if "." in text:
-        text = text.rstrip("0")
-        if text.endswith("."):
-            text += "00"
-        elif len(text.rsplit(".", 1)[1]) == 1:
-            text += "0"
-    return text
+def _normalize(text: str) -> str:
+    out = text.strip().lower().replace("ي", "ی").replace("ك", "ک").replace("‌", " ")
+    out = out.translate(str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789"))
+    out = re.sub(r"[؟?!.,;:«»\"'`~|/\\\-_()\[\]{}<>*+#@%]", " ", out)
+    return re.sub(r"\s+", " ", out).strip()
+
+
+def _build_alias_index() -> dict[str, str]:
+    index: dict[str, str] = {}
+    for slug, (_name, _emoji, aliases) in _TGJU_DEFS.items():
+        index[_normalize(slug.removeprefix("price_"))] = slug
+        for alias in aliases:
+            index[_normalize(alias)] = slug
+    for base, (_name, _emoji, aliases) in _WALLEX_DEFS.items():
+        index[_normalize(base)] = base
+        for alias in aliases:
+            index[_normalize(alias)] = base
+    return index
+
+
+_ALIASES = _build_alias_index()
+
+
+def _match_key(text: str) -> str | None:
+    core = _normalize(text or "")
+    if not core or core.startswith("/"):
+        return None
+    for prefix in ("قیمت ", "نرخ "):
+        if core.startswith(prefix):
+            core = core[len(prefix):].strip()
+            break
+    for suffix in (" امروز چنده", " چنده", " چند است", " چند", " امروز"):
+        if core.endswith(suffix):
+            core = core[:-len(suffix)].strip()
+            break
+    return _ALIASES.get(core)
+
+
+def _fa_number(value: float) -> str:
+    return fa_digits(f"{value:,.0f}").replace(",", "٬")
 
 
 def _pct_text(change: float) -> str:
     arrow = "▲" if change >= 0 else "▼"
-    return f"{arrow} <code>{change:+.2f}%</code>"
+    return f"{arrow} {fa_digits(f'{change:+.2f}')}\u200e٪"
 
 
-def _refresh_keyboard() -> InlineKeyboardMarkup:
+def _strip_tags(value: Any) -> str:
+    return unescape(_TAG_RE.sub("", str(value or ""))).strip()
+
+
+def _parse_number(value: Any) -> float | None:
+    text = _strip_tags(value).replace(",", "").replace("٬", "").strip()
+    try:
+        return float(text)
+    except ValueError:
+        return None
+
+
+def _parse_tgju_rows(payload: Any) -> dict[str, dict[str, Any]]:
+    items: dict[str, dict[str, Any]] = {}
+    for row in (payload or {}).get("data") or []:
+        if not isinstance(row, list) or len(row) < 3:
+            continue
+        slug_match = _SLUG_RE.search(str(row[0]))
+        price = _parse_number(row[1])
+        if not slug_match or price is None:
+            continue
+        items[slug_match.group(1)] = {
+            "name": _strip_tags(row[0]),
+            "price_rial": price,
+            "date": _strip_tags(row[2]) if len(row) > 2 else "",
+            "high_rial": _parse_number(row[5]) if len(row) > 5 else None,
+            "low_rial": _parse_number(row[6]) if len(row) > 6 else None,
+        }
+    return items
+
+
+async def _fetch_tgju_profile_price(session: aiohttp.ClientSession, slug: str) -> dict[str, Any] | None:
+    async with session.get(
+        f"https://www.tgju.org/profile/{slug}",
+        headers={"User-Agent": "Mozilla/5.0"},
+    ) as response:
+        response.raise_for_status()
+        html = await response.text()
+    text = re.sub(r"\s+", " ", unescape(_TAG_RE.sub(" ", html)))
+    match = re.search(r"نرخ فعلی\s*:?\s*([0-9][0-9,]*)", text)
+    if not match:
+        return None
+    return {"name": _TGJU_DEFS.get(slug, (slug, "", []))[0], "price_rial": float(match.group(1).replace(",", ""))}
+
+
+async def _fetch_tgju_items() -> dict[str, dict[str, Any]]:
+    timeout = aiohttp.ClientTimeout(total=20)
+    items: dict[str, dict[str, Any]] = {}
+    async with aiohttp.ClientSession(timeout=timeout) as session:
+        async def fetch_category(category: int) -> dict[str, dict[str, Any]]:
+            async with session.get(
+                "https://api.tgju.org/v1/market/list-data",
+                params={"category_ids": category, "extra_data": 1, "lang": "fa", "start": 0, "length": 200},
+            ) as response:
+                response.raise_for_status()
+                return _parse_tgju_rows(await response.json())
+
+        results = await asyncio.gather(
+            *(fetch_category(c) for c in _TGJU_CATEGORIES), return_exceptions=True,
+        )
+        for result in results:
+            if isinstance(result, dict):
+                items.update(result)
+        if "price_sar" not in items:
+            sar = await _fetch_tgju_profile_price(session, "price_sar")
+            if sar:
+                items["price_sar"] = sar
+    if not items:
+        raise RuntimeError("empty TGJU response")
+    return items
+
+
+async def _fetch_wallex_items() -> dict[str, dict[str, Any]]:
+    timeout = aiohttp.ClientTimeout(total=20)
+    async with aiohttp.ClientSession(timeout=timeout) as session:
+        async with session.get("https://api.wallex.ir/v1/markets") as response:
+            response.raise_for_status()
+            payload = await response.json()
+    symbols = ((payload or {}).get("result") or {}).get("symbols") or {}
+    items: dict[str, dict[str, Any]] = {}
+    for base in _WALLEX_DEFS:
+        stats = (symbols.get(f"{base}TMN") or {}).get("stats") or {}
+        price = _parse_number(stats.get("lastPrice"))
+        if price is None:
+            continue
+        change = stats.get("24h_ch")
+        items[base] = {
+            "name": _WALLEX_DEFS[base][0],
+            "price_toman": price,
+            "change24": float(change) if isinstance(change, (int, float)) else None,
+            "high_toman": _parse_number(stats.get("24h_highPrice")),
+            "low_toman": _parse_number(stats.get("24h_lowPrice")),
+        }
+    if not items:
+        raise RuntimeError("empty Wallex response")
+    return items
+
+
+async def _get_tgju_items(*, force: bool = False) -> dict[str, dict[str, Any]]:
+    now = time.monotonic()
+    if not force and _tgju_cache["items"] and now - float(_tgju_cache["at"]) < _TTL_SECONDS:
+        return dict(_tgju_cache["items"])
+    items = await _fetch_tgju_items()
+    _tgju_cache.update(at=now, items=items)
+    return items
+
+
+async def _get_wallex_items(*, force: bool = False) -> dict[str, dict[str, Any]]:
+    now = time.monotonic()
+    if not force and _wallex_cache["items"] and now - float(_wallex_cache["at"]) < _TTL_SECONDS:
+        return dict(_wallex_cache["items"])
+    items = await _fetch_wallex_items()
+    _wallex_cache.update(at=now, items=items)
+    return items
+
+
+def _item_view(key: str, tgju: dict[str, Any], wallex: dict[str, Any]) -> dict[str, Any] | None:
+    if key in _TGJU_DEFS:
+        raw = tgju.get(key)
+        if not raw:
+            return None
+        name, emoji, _aliases = _TGJU_DEFS[key]
+        return {
+            "key": key,
+            "name": raw.get("name") or name,
+            "emoji": emoji,
+            "toman": float(raw["price_rial"]) / 10,
+            "rial": float(raw["price_rial"]),
+            "high_toman": (float(raw["high_rial"]) / 10) if raw.get("high_rial") else None,
+            "low_toman": (float(raw["low_rial"]) / 10) if raw.get("low_rial") else None,
+            "change24": None,
+            "date": raw.get("date") or "",
+            "source": "TGJU",
+        }
+    raw = wallex.get(key)
+    if not raw:
+        return None
+    _name, emoji, _aliases = _WALLEX_DEFS[key]
+    return {
+        "key": key,
+        "name": raw.get("name") or _name,
+        "emoji": emoji,
+        "toman": float(raw["price_toman"]),
+        "rial": float(raw["price_toman"]) * 10,
+        "high_toman": raw.get("high_toman"),
+        "low_toman": raw.get("low_toman"),
+        "change24": raw.get("change24"),
+        "date": "",
+        "source": "والکس",
+    }
+
+
+def format_single(view: dict[str, Any]) -> str:
+    lines = [
+        f"{view['emoji']} <b>{view['name']}</b>",
+        "",
+        f"قیمت: <code>{_fa_number(view['toman'])} تومان</code>",
+        f"معادل ریالی: <code>{_fa_number(view['rial'])} ریال</code>",
+    ]
+    if view.get("change24") is not None:
+        lines.append(f"تغییر ۲۴ ساعته: {_pct_text(view['change24'])}")
+    if view.get("high_toman"):
+        lines.append(f"بیشترین امروز: <code>{_fa_number(view['high_toman'])} تومان</code>")
+    if view.get("low_toman"):
+        lines.append(f"کمترین امروز: <code>{_fa_number(view['low_toman'])} تومان</code>")
+    if view.get("date"):
+        lines.append(f"آخرین نرخ ثبت‌شده: <code>{view['date']}</code>")
+    lines.append(f"منبع: {view['source']}")
+    return "\n".join(lines)
+
+
+def format_main_list(views: list[dict[str, Any]]) -> str:
+    lines = ["💰 <b>قیمت‌های بازار ایران</b>", ""]
+    for view in views:
+        lines.append(f"{view['emoji']} {view['name']}: <code>{_fa_number(view['toman'])} تومان</code>")
+    lines += ["", "برای هر ارز کافی است فقط اسمش را بنویسی؛ مثل «دلار»."]
+    return "\n".join(lines)
+
+
+def _refresh_keyboard(key: str = "all") -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=[[
-        InlineKeyboardButton(text="🔄 به‌روزرسانی", callback_data="price:refresh"),
+        InlineKeyboardButton(text="🔄 به‌روزرسانی", callback_data=f"price:refresh:{key}"),
     ]])
 
 
-def format_prices(rows: list[dict[str, float]], *, now: datetime | None = None) -> str:
-    now = now or datetime.now(timezone.utc)
-    lines = ["💰 <b>قیمت ارزها</b> · تتر (USDT)", ""]
-    for row in rows:
-        lines.append(
-            f"🔸 <code>{row['symbol']}</code>  <code>${_fmt_price(row['price'])}</code>  {_pct_text(row['change24'])}"
-        )
-    lines += ["", f"🕒 به‌روزرسانی: <code>{now.strftime('%H:%M:%S')}</code> · منبع: Binance"]
-    return "\n".join(lines)
+async def _resolve_view(key: str, *, force: bool = False) -> dict[str, Any] | None:
+    if key in _TGJU_DEFS:
+        return _item_view(key, await _get_tgju_items(force=force), {})
+    return _item_view(key, {}, await _get_wallex_items(force=force))
 
 
-def format_single_price(row: dict[str, float]) -> str:
-    lines = [
-        f"💰 <b>{row['symbol']}/USDT</b>",
-        "",
-        f"قیمت: <code>${_fmt_price(row['price'])}</code>",
-        f"تغییر ۲۴ ساعته: {_pct_text(row['change24'])}",
-    ]
-    if row.get("high24"):
-        lines.append(f"بیشترین ۲۴ ساعت: <code>${_fmt_price(row['high24'])}</code>")
-    if row.get("low24"):
-        lines.append(f"کمترین ۲۴ ساعت: <code>${_fmt_price(row['low24'])}</code>")
-    return "\n".join(lines)
+async def _main_views(*, force: bool = False) -> list[dict[str, Any]]:
+    tgju = await _get_tgju_items(force=force)
+    wallex = await _get_wallex_items(force=force)
+    return [v for k in _MAIN_KEYS if (v := _item_view(k, tgju, wallex))]
 
 
-async def _fetch_tickers() -> list[dict[str, float]]:
-    pairs = [f"{symbol}USDT" for symbol in SYMBOLS]
-    timeout = aiohttp.ClientTimeout(total=10)
-    async with aiohttp.ClientSession(timeout=timeout) as session:
-        async with session.get(
-            "https://api.binance.com/api/v3/ticker/24hr",
-            params={"symbols": json.dumps(pairs, separators=(",", ":"))},
-        ) as response:
-            response.raise_for_status()
-            payload = await response.json()
-    by_symbol = {str(item.get("symbol") or ""): item for item in payload if isinstance(item, dict)}
-    rows: list[dict[str, float]] = []
-    for symbol in SYMBOLS:
-        item = by_symbol.get(f"{symbol}USDT")
-        if not item:
-            continue
-        rows.append({
-            "symbol": symbol,
-            "price": float(item["lastPrice"]),
-            "change24": float(item["priceChangePercent"]),
-            "high24": float(item.get("highPrice") or 0),
-            "low24": float(item.get("lowPrice") or 0),
-        })
-    if not rows:
-        raise RuntimeError("empty ticker response")
-    return rows
+class _CurrencyWordFilter(BaseFilter):
+    async def __call__(self, message: Message) -> bool:
+        return bool(message.text and _match_key(message.text))
 
 
-async def _get_tickers(*, force: bool = False) -> list[dict[str, float]]:
-    now = time.monotonic()
-    if not force and _cache["rows"] and now - float(_cache["at"]) < _TTL_SECONDS:
-        return list(_cache["rows"])
-    rows = await _fetch_tickers()
-    _cache.update(at=now, rows=rows)
-    return rows
-
-
-async def _price_text(symbol_arg: str) -> str:
-    rows = await _get_tickers()
-    if not symbol_arg:
-        return format_prices(rows)
-    wanted = symbol_arg.upper().removeprefix("$").removesuffix("USDT")
-    for row in rows:
-        if row["symbol"] == wanted:
-            return format_single_price(row)
-    supported = " · ".join(SYMBOLS)
-    return f"⚠️ <code>{symbol_arg}</code> پشتیبانی نمی‌شود.\nارزهای قابل جست‌وجو: <code>{supported}</code>"
+@router.message(_CurrencyWordFilter())
+async def currency_word(message: Message) -> None:
+    key = _match_key(message.text or "")
+    if key is None:
+        return
+    try:
+        view = await _resolve_view(key)
+    except Exception as exc:  # noqa: BLE001 - user-facing failure, keep it short
+        log.warning("tgju_price_failed", error=str(exc)[:200])
+        await message.reply("⚠️ دریافت قیمت ناموفق بود؛ چند لحظه دیگر دوباره تلاش کن.")
+        return
+    if view is None:
+        await message.reply("⚠️ قیمت این مورد الان در دسترس نیست.")
+        return
+    await message.reply(format_single(view), reply_markup=_refresh_keyboard(key))
 
 
 @router.message(Command("price", "prices", "coin", "coins"))
 async def price_command(message: Message, command: CommandObject) -> None:
     arg = (command.args or "").strip().split()[0] if (command.args or "").strip() else ""
     try:
-        text = await _price_text(arg)
-    except Exception as exc:  # noqa: BLE001 - user-facing failure, keep it short
+        if arg:
+            key = _match_key(arg)
+            if key is None:
+                await message.reply("⚠️ این ارز پشتیبانی نمی‌شود.\nاسم فارسی ارز را بنویس؛ مثل «دلار» یا «یورو».")
+                return
+            view = await _resolve_view(key)
+            if view is None:
+                await message.reply("⚠️ قیمت این مورد الان در دسترس نیست.")
+                return
+            await message.reply(format_single(view), reply_markup=_refresh_keyboard(key))
+            return
+        views = await _main_views()
+    except Exception as exc:  # noqa: BLE001
         log.warning("price_fetch_failed", error=str(exc)[:200])
         await message.reply("⚠️ دریافت قیمت‌ها ناموفق بود؛ چند لحظه دیگر دوباره تلاش کن.")
         return
-    await message.reply(text, reply_markup=_refresh_keyboard())
+    await message.reply(format_main_list(views), reply_markup=_refresh_keyboard())
 
 
-@router.callback_query(F.data == "price:refresh")
+@router.callback_query(F.data.startswith("price:refresh"))
 async def price_refresh(query: CallbackQuery) -> None:
     await query.answer()
+    key = (query.data or "").removeprefix("price:refresh").lstrip(":") or "all"
     try:
-        rows = await _get_tickers(force=True)
+        if key == "all":
+            text = format_main_list(await _main_views(force=True))
+        else:
+            view = await _resolve_view(key, force=True)
+            if view is None:
+                await query.answer("قیمت این مورد الان در دسترس نیست.", show_alert=True)
+                return
+            text = format_single(view)
     except Exception as exc:  # noqa: BLE001
         log.warning("price_refresh_failed", error=str(exc)[:200])
         await query.answer("به‌روزرسانی قیمت‌ها ناموفق بود.", show_alert=True)
@@ -146,4 +405,4 @@ async def price_refresh(query: CallbackQuery) -> None:
     edit_text = getattr(query.message, "edit_text", None)
     if callable(edit_text):
         with suppress(TelegramBadRequest):
-            await edit_text(format_prices(rows), reply_markup=_refresh_keyboard())
+            await edit_text(text, reply_markup=_refresh_keyboard(key))

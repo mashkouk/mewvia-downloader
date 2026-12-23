@@ -1,8 +1,7 @@
-"""Crypto price command formatting and handlers (offline, network mocked)."""
+"""Iranian-market (Toman) price triggers and /price command (offline, fetchers mocked)."""
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -10,75 +9,105 @@ import pytest
 
 from app.features import prices
 
-ROWS = [
-    {"symbol": "BTC", "price": 47169.57, "change24": 3.948, "high24": 49588.0, "low24": 44952.53},
-    {"symbol": "TON", "price": 5.4321, "change24": -1.25, "high24": 5.6, "low24": 5.3},
-    {"symbol": "DOGE", "price": 0.32124, "change24": 0.5, "high24": 0.34, "low24": 0.31},
-]
+TGJU_ROWS = {
+    "price_dollar_rl": {"name": "دلار", "price_rial": 2895000, "high_rial": 2910000, "low_rial": 2889000, "date": "۱ دی"},
+    "price_eur": {"name": "یورو", "price_rial": 3107000, "high_rial": 3121100, "low_rial": 3103900, "date": "۱ دی"},
+    "geram18": {"name": "طلای 18 عیار / 750", "price_rial": 250369000, "date": "۱ دی"},
+}
+WALLEX_ROWS = {
+    "BTC": {"name": "بیت‌کوین", "price_toman": 13735244273.0, "change24": 3.11, "high_toman": 14490000000.0, "low_toman": 13231000000.0},
+}
 
 
-def test_format_price_precision() -> None:
-    assert prices._fmt_price(47169.57) == "47,169.57"
-    assert prices._fmt_price(5.4321) == "5.4321"
-    assert prices._fmt_price(0.32124) == "0.3212"
-    assert prices._fmt_price(1.5) == "1.50"
+def test_currency_word_matching() -> None:
+    assert prices._match_key("دلار") == "price_dollar_rl"
+    assert prices._match_key("قیمت دلار؟") == "price_dollar_rl"
+    assert prices._match_key("یورو چنده") == "price_eur"
+    assert prices._match_key("درهم") == "price_aed"
+    assert prices._match_key("btc") == "BTC"
+    assert prices._match_key("بیت کوین") == "BTC"
+    assert prices._match_key("طلای ۱۸") == "geram18"
+    assert prices._match_key("سکه") == "sekee"
+    assert prices._match_key("سلام دنیا") is None
+    assert prices._match_key("https://x.com/some/status/1") is None
+    assert prices._match_key("/start") is None
 
 
-def test_format_prices_lists_symbols_changes_and_source() -> None:
-    text = prices.format_prices(ROWS, now=datetime(2026, 12, 22, 10, 30, tzinfo=timezone.utc))
+def test_parse_tgju_rows() -> None:
+    payload = {"data": [[
+        '<a href="profile/price_dollar_rl">دلار</a>',
+        '<span dir="ltr">2,895,000</span>',
+        "۱ دی", "0", "-",
+        '<span dir="ltr">2,910,000</span>',
+        '<span dir="ltr">2,889,000</span>',
+    ]]}
+    items = prices._parse_tgju_rows(payload)
 
-    assert "قیمت ارزها" in text
-    assert "<code>BTC</code>" in text and "$47,169.57" in text
-    assert "▲ <code>+3.95%</code>" in text
-    assert "▼ <code>-1.25%</code>" in text
-    assert "10:30:00" in text and "Binance" in text
-    assert "دانلود با" not in text
+    assert items["price_dollar_rl"]["price_rial"] == 2895000
+    assert items["price_dollar_rl"]["high_rial"] == 2910000
+    assert items["price_dollar_rl"]["name"] == "دلار"
+
+
+def test_format_single_tgju_in_toman() -> None:
+    view = prices._item_view("price_dollar_rl", TGJU_ROWS, {})
+
+    text = prices.format_single(view)
+
+    assert "دلار" in text
+    assert "۲۸۹٬۵۰۰ تومان" in text
+    assert "۲٬۸۹۵٬۰۰۰ ریال" in text
+    assert "TGJU" in text
 
 
 @pytest.mark.asyncio
-async def test_price_command_single_symbol_detail(monkeypatch) -> None:
-    monkeypatch.setattr(prices, "_get_tickers", AsyncMock(return_value=list(ROWS)))
-    message = SimpleNamespace(reply=AsyncMock())
+async def test_currency_word_handler_replies_with_toman_price(monkeypatch) -> None:
+    monkeypatch.setattr(prices, "_get_tgju_items", AsyncMock(return_value=dict(TGJU_ROWS)))
+    monkeypatch.setattr(prices, "_get_wallex_items", AsyncMock(return_value=dict(WALLEX_ROWS)))
+    message = SimpleNamespace(text="دلار", reply=AsyncMock())
 
-    await prices.price_command(message, SimpleNamespace(args="btc"))
+    await prices.currency_word(message)
 
     text = message.reply.await_args.args[0]
-    assert "BTC/USDT" in text
-    assert "$47,169.57" in text
-    assert "بیشترین ۲۴ ساعت" in text
+    assert "۲۸۹٬۵۰۰ تومان" in text
 
 
 @pytest.mark.asyncio
-async def test_price_command_unknown_symbol_lists_supported(monkeypatch) -> None:
-    monkeypatch.setattr(prices, "_get_tickers", AsyncMock(return_value=list(ROWS)))
-    message = SimpleNamespace(reply=AsyncMock())
+async def test_price_command_single_and_list(monkeypatch) -> None:
+    monkeypatch.setattr(prices, "_get_tgju_items", AsyncMock(return_value=dict(TGJU_ROWS)))
+    monkeypatch.setattr(prices, "_get_wallex_items", AsyncMock(return_value=dict(WALLEX_ROWS)))
 
-    await prices.price_command(message, SimpleNamespace(args="XXX"))
+    single = SimpleNamespace(reply=AsyncMock())
+    await prices.price_command(single, SimpleNamespace(args="btc"))
+    assert "بیت‌کوین" in single.reply.await_args.args[0]
+    assert "تومان" in single.reply.await_args.args[0]
 
-    text = message.reply.await_args.args[0]
-    assert "پشتیبانی نمی‌شود" in text
-    assert "BTC" in text
+    listing = SimpleNamespace(reply=AsyncMock())
+    await prices.price_command(listing, SimpleNamespace(args=""))
+    text = listing.reply.await_args.args[0]
+    assert "دلار" in text and "یورو" in text and "تومان" in text
 
 
 @pytest.mark.asyncio
-async def test_price_command_fetch_failure_is_friendly(monkeypatch) -> None:
-    monkeypatch.setattr(prices, "_get_tickers", AsyncMock(side_effect=RuntimeError("down")))
-    message = SimpleNamespace(reply=AsyncMock())
+async def test_price_command_unknown_and_failure(monkeypatch) -> None:
+    monkeypatch.setattr(prices, "_get_tgju_items", AsyncMock(return_value=dict(TGJU_ROWS)))
+    unknown = SimpleNamespace(reply=AsyncMock())
+    await prices.price_command(unknown, SimpleNamespace(args="xyz"))
+    assert "پشتیبانی نمی‌شود" in unknown.reply.await_args.args[0]
 
-    await prices.price_command(message, SimpleNamespace(args=""))
-
-    assert "ناموفق بود" in message.reply.await_args.args[0]
+    monkeypatch.setattr(prices, "_get_tgju_items", AsyncMock(side_effect=RuntimeError("down")))
+    failing = SimpleNamespace(reply=AsyncMock())
+    await prices.price_command(failing, SimpleNamespace(args="دلار"))
+    assert "ناموفق بود" in failing.reply.await_args.args[0]
 
 
 @pytest.mark.asyncio
 async def test_price_refresh_edits_message(monkeypatch) -> None:
-    get_tickers = AsyncMock(return_value=list(ROWS))
-    monkeypatch.setattr(prices, "_get_tickers", get_tickers)
+    monkeypatch.setattr(prices, "_get_tgju_items", AsyncMock(return_value=dict(TGJU_ROWS)))
+    monkeypatch.setattr(prices, "_get_wallex_items", AsyncMock(return_value=dict(WALLEX_ROWS)))
     edited = SimpleNamespace(edit_text=AsyncMock())
-    query = SimpleNamespace(data="price:refresh", answer=AsyncMock(), message=edited)
+    query = SimpleNamespace(data="price:refresh:price_dollar_rl", answer=AsyncMock(), message=edited)
 
     await prices.price_refresh(query)
 
-    get_tickers.assert_awaited_once_with(force=True)
     edited.edit_text.assert_awaited_once()
-    assert "قیمت ارزها" in edited.edit_text.await_args.args[0]
+    assert "تومان" in edited.edit_text.await_args.args[0]
