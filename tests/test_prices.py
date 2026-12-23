@@ -163,7 +163,7 @@ def test_format_single_shows_24h_before_hourly() -> None:
     text = prices.format_single(view, -0.2, 0.05)
     assert text.index("تغییر ۲۴ ساعته") < text.index("تغییر ساعتی")
     assert "-۰.۲۰" in text and "+۰.۰۵" in text
-    assert "📈 بیشترین امروز" in text and "📉 کمترین امروز" in text
+    assert "🟢 بیشترین امروز" in text and "🔴 کمترین امروز" in text
 
 
 def test_hourly_change_from_samples() -> None:

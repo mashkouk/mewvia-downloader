@@ -320,9 +320,9 @@ def format_single(
     if change1h is not None:
         lines.append(f"🕐 تغییر ساعتی: {_pct_text(change1h)}")
     if view.get("high_toman"):
-        lines.append(f"📈 بیشترین امروز: <code>{_fa_number(view['high_toman'])} تومان</code>")
+        lines.append(f"🟢 بیشترین امروز: <code>{_fa_number(view['high_toman'])} تومان</code>")
     if view.get("low_toman"):
-        lines.append(f"📉 کمترین امروز: <code>{_fa_number(view['low_toman'])} تومان</code>")
+        lines.append(f"🔴 کمترین امروز: <code>{_fa_number(view['low_toman'])} تومان</code>")
     if view.get("date"):
         lines.append(f"🕒 آخرین نرخ ثبت‌شده: <code>{view['date']}</code>")
     lines.append(f"📡 منبع: {view['source']}")
