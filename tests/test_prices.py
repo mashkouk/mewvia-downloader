@@ -151,6 +151,7 @@ async def test_history_for_appends_live_point(monkeypatch) -> None:
 
 
 def test_render_live_photo_returns_jpeg() -> None:
+    assert prices._FONT_BOLD.is_file() and prices._FONT_REGULAR.is_file()
     data = prices._render_live_photo(
         "price_dollar_rl", {"name": "دلار آمریکا", "toman": 289500.0}, [2800000.0, 2850000.0, 2895000.0],
     )

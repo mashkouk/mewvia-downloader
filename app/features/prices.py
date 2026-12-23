@@ -511,6 +511,9 @@ _FLAG_CODES: dict[str, str] = {
     "price_kzt": "kz", "price_sar": "sa",
 }
 _FONT_PATH = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
+_FONTS_DIR = Path(__file__).resolve().parents[2] / "assets" / "fonts"
+_FONT_BOLD = _FONTS_DIR / "Vazirmatn-Bold.ttf"
+_FONT_REGULAR = _FONTS_DIR / "Vazirmatn-Regular.ttf"
 _FOOTER = "@leechermashkoukbot"
 
 
@@ -524,10 +527,13 @@ def _render_live_photo(key: str, view: dict[str, Any], history: list[float]) -> 
         return cached[1]
 
     def font(size: int) -> Any:
-        try:
-            return ImageFont.truetype(_FONT_PATH, size, layout_engine=ImageFont.Layout.RAQM)
-        except (OSError, ValueError):
-            return ImageFont.load_default(size=size)
+        candidates = (_FONT_BOLD, _FONT_REGULAR, _FONT_PATH) if size >= 44 else (_FONT_REGULAR, _FONT_BOLD, _FONT_PATH)
+        for path in candidates:
+            try:
+                return ImageFont.truetype(str(path), size, layout_engine=ImageFont.Layout.RAQM)
+            except (OSError, ValueError):
+                continue
+        return ImageFont.load_default(size=size)
 
     width, height = 1600, 900
     symbol, code, accent, fg = _emblem_for(key)
@@ -617,11 +623,14 @@ def _render_live_photo(key: str, view: dict[str, Any], history: list[float]) -> 
         draw.rounded_rectangle([pill_x1 - pill_w, pill_y0, pill_x1, pill_y1], radius=35, fill=pill_bg)
         draw.text((pill_x1 - pill_w // 2, (pill_y0 + pill_y1) // 2), pill_text,
                   font=pill_font, fill=pill_fg, anchor="mm")
-        arrow = "▲" if positive else "▼"
         draw.ellipse([pill_x1 - pill_w - 92, pill_y0 + 8, pill_x1 - pill_w - 10, pill_y1 - 8],
                      outline=(198, 206, 216, 255), width=3)
-        draw.text((pill_x1 - pill_w - 51, (pill_y0 + pill_y1) // 2 + 2), arrow,
-                  font=font(30), fill=pill_fg, anchor="mm")
+        arrow_cx, arrow_cy = pill_x1 - pill_w - 51, (pill_y0 + pill_y1) // 2
+        if positive:
+            arrow_pts = [(arrow_cx, arrow_cy - 11), (arrow_cx + 13, arrow_cy + 9), (arrow_cx - 13, arrow_cy + 9)]
+        else:
+            arrow_pts = [(arrow_cx - 13, arrow_cy - 9), (arrow_cx + 13, arrow_cy - 9), (arrow_cx, arrow_cy + 11)]
+        draw.polygon(arrow_pts, fill=pill_fg)
 
     # live sparkline with left axis labels (values shown in Toman)
     factor = 0.1 if key in _TGJU_DEFS else (float(view["toman"]) / history[-1] if history and history[-1] else 1.0)
