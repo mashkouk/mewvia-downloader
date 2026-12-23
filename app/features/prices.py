@@ -136,7 +136,7 @@ _WALLEX_DEFS: dict[str, tuple[str, str, list[str]]] = {
     "BTC": ("بیت‌کوین", "₿", ["بیت کوین", "بیتکوین", "btc"]),
     "ETH": ("اتریوم", "Ξ", ["اتریوم", "eth"]),
     "USDT": ("تتر", "₮", ["تتر", "usdt"]),
-    "TON": ("تن کوین", "💎", ["تن کوین", "تون کوین", "ton"]),
+    "TON": ("تن کوین", "💎", ["تن کوین", "تون کوین", "ton", "گرام", "ارز گرام", "ارز تون"]),
     "SOL": ("سولانا", "◎", ["سولانا", "sol"]),
     "XRP": ("ریپل", "✕", ["ریپل", "xrp"]),
     "DOGE": ("دوج کوین", "Ð", ["دوج کوین", "دوج", "doge"]),
@@ -415,7 +415,7 @@ def _item_view(key: str, tgju: dict[str, Any], wallex: dict[str, Any]) -> dict[s
         "low_toman": raw.get("low_toman"),
         "change24": raw.get("change24"),
         "date": "",
-        "source": "والکس",
+        "source": raw.get("source") or "والکس",
     }
 
 
@@ -565,6 +565,21 @@ async def _fetch_history(slug: str) -> list[float]:
 
 
 async def _history_for(key: str, view: dict[str, Any]) -> list[float]:
+    if key == "TON":
+        slug = "TONUSDT"
+        now = time.monotonic()
+        cached = _HISTORY_CACHE.get(slug)
+        if cached and now - cached[0] < _TTL_SECONDS:
+            points = list(cached[1])
+        else:
+            points = await _fetch_binance_klines_closes()
+            _HISTORY_CACHE[slug] = (now, list(points))
+        tgju = await _get_tgju_items()
+        dollar_toman = float((tgju.get("price_dollar_rl") or {}).get("price_rial") or 0) / 10
+        live = float(view["toman"]) / dollar_toman if dollar_toman else 0.0
+        if live and points and points[-1] != live:
+            points = [*points, live]
+        return points
     if key in _TGJU_DEFS:
         slug = key
         live = float(view["usd"]) if view.get("usd") else float(view["rial"])
@@ -951,6 +966,56 @@ def _steel_view(key: str, steel: dict[str, Any]) -> dict[str, Any] | None:
     }
 
 
+def _parse_binance_ticker(payload: Any, dollar_toman: float) -> dict[str, Any] | None:
+    if not isinstance(payload, dict) or not dollar_toman:
+        return None
+    try:
+        usd = float(payload["lastPrice"])
+        change = float(payload.get("priceChangePercent") or 0)
+        high = float(payload.get("highPrice") or 0)
+        low = float(payload.get("lowPrice") or 0)
+    except (KeyError, TypeError, ValueError):
+        return None
+    return {
+        "name": "تن کوین",
+        "price_toman": usd * dollar_toman,
+        "change24": change,
+        "high_toman": high * dollar_toman if high else None,
+        "low_toman": low * dollar_toman if low else None,
+        "source": "Binance",
+    }
+
+
+async def _fetch_binance_ton() -> dict[str, Any] | None:
+    """TON has no Wallex trades; take its USD price and convert at the free-market dollar rate."""
+    tgju = await _get_tgju_items()
+    dollar_toman = float((tgju.get("price_dollar_rl") or {}).get("price_rial") or 0) / 10
+    if not dollar_toman:
+        return None
+    timeout = aiohttp.ClientTimeout(total=15)
+    async with aiohttp.ClientSession(timeout=timeout) as session:
+        async with session.get(
+            "https://api.binance.com/api/v3/ticker/24hr", params={"symbol": "TONUSDT"},
+        ) as response:
+            response.raise_for_status()
+            return _parse_binance_ticker(await response.json(), dollar_toman)
+
+
+async def _fetch_binance_klines_closes(limit: int = 72) -> list[float]:
+    timeout = aiohttp.ClientTimeout(total=15)
+    async with aiohttp.ClientSession(timeout=timeout) as session:
+        async with session.get(
+            "https://api.binance.com/api/v3/klines",
+            params={"symbol": "TONUSDT", "interval": "1h", "limit": limit},
+        ) as response:
+            response.raise_for_status()
+            payload = await response.json()
+    closes = [float(row[4]) for row in payload if isinstance(row, list) and len(row) > 4]
+    if len(closes) < 3:
+        raise RuntimeError("short Binance klines")
+    return closes
+
+
 async def _resolve_view(key: str, *, force: bool = False) -> dict[str, Any] | None:
     if key in _STEEL_DEFS:
         view = _steel_view(key, await _get_steel_items(force=force))
@@ -958,6 +1023,10 @@ async def _resolve_view(key: str, *, force: bool = False) -> dict[str, Any] | No
         view = _item_view(key, await _get_tgju_items(force=force), {})
     else:
         view = _item_view(key, {}, await _get_wallex_items(force=force))
+        if view is None and key == "TON":
+            raw = await _fetch_binance_ton()
+            if raw:
+                view = _item_view(key, {}, {key: raw})
     if view is not None:
         _record_sample(key, float(view["toman"]))
     return view

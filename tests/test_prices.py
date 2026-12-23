@@ -250,3 +250,43 @@ def test_parse_steel_row() -> None:
     assert parsed["toman"] == 110820
     assert parsed["low_toman"] == 106360
     assert parsed["high_toman"] == 135950
+
+
+def test_gram_alias_matches_ton() -> None:
+    assert prices._match_key("گرام") == "TON"
+    assert prices._match_key("ارز تون") == "TON"
+    assert prices._match_amount("100 گرام") == (100.0, "TON")
+
+
+def test_parse_binance_ticker_converts_to_toman() -> None:
+    raw = prices._parse_binance_ticker(
+        {"lastPrice": "1.6", "priceChangePercent": "-0.187", "highPrice": "1.614", "lowPrice": "1.585"},
+        289500.0,
+    )
+    assert raw["price_toman"] == pytest.approx(463200.0)
+    assert raw["change24"] == pytest.approx(-0.187)
+    assert raw["source"] == "Binance"
+
+
+@pytest.mark.asyncio
+async def test_ton_resolves_via_binance_fallback(monkeypatch) -> None:
+    monkeypatch.setattr(prices, "_get_wallex_items", AsyncMock(return_value={}))
+    monkeypatch.setattr(prices, "_fetch_binance_ton", AsyncMock(return_value={
+        "name": "تن کوین", "price_toman": 463200.0, "change24": -0.187,
+        "high_toman": 467000.0, "low_toman": 458000.0, "source": "Binance",
+    }))
+    view = await prices._resolve_view("TON")
+    assert view is not None
+    assert view["toman"] == pytest.approx(463200.0)
+    assert view["source"] == "Binance"
+
+
+@pytest.mark.asyncio
+async def test_ton_history_uses_binance_klines(monkeypatch) -> None:
+    prices._HISTORY_CACHE.pop("TONUSDT", None)
+    monkeypatch.setattr(prices, "_fetch_binance_klines_closes", AsyncMock(return_value=[1.5, 1.55, 1.6]))
+    monkeypatch.setattr(prices, "_get_tgju_items", AsyncMock(return_value={
+        "price_dollar_rl": {"price_rial": 2895000},
+    }))
+    points = await prices._history_for("TON", {"toman": 463200.0})
+    assert points == [1.5, 1.55, 1.6]
