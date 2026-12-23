@@ -511,6 +511,7 @@ _FLAG_CODES: dict[str, str] = {
     "price_kzt": "kz", "price_sar": "sa",
 }
 _FONT_PATH = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
+_EMBLEM_FALLBACK_CHARS = set("฿₸Ξ₮✈◎✕")
 _FONTS_DIR = Path(__file__).resolve().parents[2] / "assets" / "fonts"
 _FONT_BOLD = _FONTS_DIR / "Vazirmatn-Bold.ttf"
 _FONT_REGULAR = _FONTS_DIR / "Vazirmatn-Regular.ttf"
@@ -585,7 +586,14 @@ def _render_live_photo(key: str, view: dict[str, Any], history: list[float]) -> 
     else:
         draw.ellipse([cx - r, cy - r, cx + r, cy + r], fill=accent_rgb + (255,),
                      outline=tuple(int(v * 0.55) for v in accent_rgb) + (255,), width=3)
-        draw.text((cx, cy), symbol, font=font(52), fill=fg_rgb + (255,), anchor="mm")
+        if any(ch in _EMBLEM_FALLBACK_CHARS for ch in symbol):
+            try:
+                emblem_font = ImageFont.truetype(_FONT_PATH, 52, layout_engine=ImageFont.Layout.RAQM)
+            except (OSError, ValueError):
+                emblem_font = font(52)
+        else:
+            emblem_font = font(52)
+        draw.text((cx, cy), symbol, font=emblem_font, fill=fg_rgb + (255,), anchor="mm")
     draw.text(
         (cx - r - 24, cy), str(view.get("name") or code), font=font(56),
         fill=(20, 28, 45, 255), anchor="rm", direction="rtl",

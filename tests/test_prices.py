@@ -215,3 +215,9 @@ async def test_amount_word_handler_replies_with_total(monkeypatch) -> None:
 
     caption = message.reply_photo.await_args.kwargs["caption"]
     assert "۲۸٬۹۵۰٬۰۰۰ تومان" in caption
+
+
+def test_render_usdt_photo_uses_fallback_glyph_font() -> None:
+    assert "₮" in prices._EMBLEM_FALLBACK_CHARS
+    data = prices._render_live_photo("USDT", {"name": "تتر", "toman": 291200.0}, [280000.0, 285000.0, 291200.0])
+    assert data[:2] == b"\xff\xd8"
