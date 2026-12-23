@@ -147,6 +147,8 @@ async def test_history_for_appends_live_point(monkeypatch) -> None:
 
 
 def test_render_live_photo_returns_jpeg() -> None:
-    data = prices._render_live_photo("price_dollar_rl", [100.0, 130.0, 110.0, 150.0, 140.0])
+    data = prices._render_live_photo(
+        "price_dollar_rl", {"name": "دلار آمریکا", "toman": 289500.0}, [2800000.0, 2850000.0, 2895000.0],
+    )
     assert data[:2] == b"\xff\xd8"
     assert len(data) > 5000

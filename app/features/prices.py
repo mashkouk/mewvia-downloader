@@ -274,7 +274,7 @@ def _item_view(key: str, tgju: dict[str, Any], wallex: dict[str, Any]) -> dict[s
         name, emoji, _aliases = _TGJU_DEFS[key]
         return {
             "key": key,
-            "name": raw.get("name") or name,
+            "name": name,
             "emoji": emoji,
             "toman": float(raw["price_rial"]) / 10,
             "rial": float(raw["price_rial"]),
@@ -425,60 +425,164 @@ def _emblem_for(key: str) -> tuple[str, str, str, str]:
     return key, key, "#14b8a6", "#ffffff"
 
 
-def _render_live_photo(key: str, history: list[float]) -> bytes:
-    from PIL import Image, ImageDraw, ImageFont
+_FLAG_CODES: dict[str, str] = {
+    "price_dollar_rl": "us", "price_eur": "eu", "price_aed": "ae", "price_gbp": "gb",
+    "price_try": "tr", "price_chf": "ch", "price_cny": "cn", "price_jpy": "jp",
+    "price_krw": "kr", "price_cad": "ca", "price_aud": "au", "price_nzd": "nz",
+    "price_sgd": "sg", "price_inr": "in", "price_pkr": "pk", "price_iqd": "iq",
+    "price_syp": "sy", "price_afn": "af", "price_dkk": "dk", "price_sek": "se",
+    "price_nok": "no", "price_qar": "qa", "price_omr": "om", "price_kwd": "kw",
+    "price_bhd": "bh", "price_myr": "my", "price_thb": "th", "price_hkd": "hk",
+    "price_rub": "ru", "price_azn": "az", "price_amd": "am", "price_gel": "ge",
+    "price_kzt": "kz", "price_sar": "sa",
+}
+_FONT_PATH = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
+_FOOTER = "@leechermashkoukbot"
 
-    cache_key = f"{key}:{len(history)}:{history[-1] if history else 0}"
+
+def _render_live_photo(key: str, view: dict[str, Any], history: list[float]) -> bytes:
+    from PIL import Image, ImageDraw, ImageFilter, ImageFont
+
+    cache_key = f"{key}:{len(history)}:{history[-1] if history else 0}:{view.get('toman')}"
     now = time.monotonic()
     cached = _RENDER_CACHE.get(cache_key)
     if cached and now - cached[0] < _TTL_SECONDS:
         return cached[1]
-    base = Image.open(_BASE_BANNER).convert("RGBA")
-    width, height = base.size
+
+    def font(size: int) -> Any:
+        try:
+            return ImageFont.truetype(_FONT_PATH, size, layout_engine=ImageFont.Layout.RAQM)
+        except (OSError, ValueError):
+            return ImageFont.load_default(size=size)
+
+    width, height = 1600, 900
+    symbol, code, accent, fg = _emblem_for(key)
+    accent_rgb = tuple(int(accent[i:i + 2], 16) for i in (1, 3, 5))
+    fg_rgb = tuple(int(fg[i:i + 2], 16) for i in (1, 3, 5))
+    flag_code = _FLAG_CODES.get(key)
+    flag_path = _BANNER.parent / "flags" / f"{flag_code}.png" if flag_code else None
+    if flag_path is not None and flag_path.is_file():
+        flag = Image.open(flag_path).convert("RGB")
+        scale = max(width / flag.width, height / flag.height)
+        flag = flag.resize((int(flag.width * scale) + 1, int(flag.height * scale) + 1), Image.LANCZOS)
+        left = (flag.width - width) // 2
+        top = (flag.height - height) // 2
+        img = flag.crop((left, top, left + width, top + height)).filter(ImageFilter.GaussianBlur(16))
+        dark = Image.new("RGBA", (width, height), (0, 0, 0, 46))
+        img = Image.alpha_composite(img.convert("RGBA"), dark)
+    else:
+        img = Image.new("RGBA", (width, height))
+        draw_bg = ImageDraw.Draw(img)
+        for yy in range(height):
+            t = yy / height
+            col = tuple(int(accent_rgb[i] * (0.62 - 0.25 * t)) for i in range(3))
+            draw_bg.line([(0, yy), (width, yy)], fill=col + (255,))
+
+    card = Image.new("RGBA", (width, height), (0, 0, 0, 0))
+    cd = ImageDraw.Draw(card)
+    cd.rounded_rectangle([70, 55, 1530, 795], radius=64, fill=(249, 250, 252, 242))
+    img = Image.alpha_composite(img, card)
+    draw = ImageDraw.Draw(img)
+
+    # badge (top-left)
+    cd2 = ImageDraw.Draw(img)
+    cd2.rounded_rectangle([115, 102, 268, 178], radius=38, fill=(226, 230, 236, 255))
+    cd2.text((191, 140), "IRT", font=font(42), fill=(96, 104, 118, 255), anchor="mm")
+
+    # header: flag/emblem circle (right) + Persian name
+    cx, cy, r = 1442, 140, 47
+    if flag_path is not None and flag_path.is_file():
+        flag = Image.open(flag_path).convert("RGB")
+        scale = max(2 * r / flag.width, 2 * r / flag.height)
+        flag = flag.resize((int(flag.width * scale) + 1, int(flag.height * scale) + 1), Image.LANCZOS)
+        left = (flag.width - 2 * r) // 2
+        top = (flag.height - 2 * r) // 2
+        flag = flag.crop((left, top, left + 2 * r, top + 2 * r))
+        mask = Image.new("L", (2 * r, 2 * r), 0)
+        ImageDraw.Draw(mask).ellipse([0, 0, 2 * r, 2 * r], fill=255)
+        img.paste(flag, (cx - r, cy - r), mask)
+        draw = ImageDraw.Draw(img)
+    else:
+        draw.ellipse([cx - r, cy - r, cx + r, cy + r], fill=accent_rgb + (255,),
+                     outline=tuple(int(v * 0.55) for v in accent_rgb) + (255,), width=3)
+        draw.text((cx, cy), symbol, font=font(52), fill=fg_rgb + (255,), anchor="mm")
+    draw.text(
+        (cx - r - 24, cy), str(view.get("name") or code), font=font(56),
+        fill=(20, 28, 45, 255), anchor="rm", direction="rtl",
+    )
+
+    # price (huge, right-aligned, auto-fit) + تومان label to its left
+    price_text = f"{float(view['toman']):,.0f}"
+    price_right = 1442
+    toman_font = font(62)
+    toman_w = draw.textlength("تومان", font=toman_font, direction="rtl")
+    max_price_w = price_right - 130 - toman_w - 26
+    price_size = 148
+    price_font = font(price_size)
+    price_w = draw.textlength(price_text, font=price_font)
+    while price_w > max_price_w and price_size > 40:
+        price_size -= 8
+        price_font = font(price_size)
+        price_w = draw.textlength(price_text, font=price_font)
+    draw.text((price_right, 302), price_text, font=price_font, fill=(16, 24, 40, 255), anchor="rm")
+    draw.text((price_right - price_w - 26, 318), "تومان", font=toman_font, fill=(108, 116, 130, 255),
+              anchor="rm", direction="rtl")
+
+    # daily change from history (last two points) or the view's 24h change
+    change = view.get("change24")
+    if change is None and len(history) >= 2 and history[-2]:
+        change = (history[-1] - history[-2]) / history[-2] * 100
+    if change is not None:
+        positive = change >= 0
+        pill_bg = (226, 245, 233, 255) if positive else (253, 232, 232, 255)
+        pill_fg = (23, 138, 76, 255) if positive else (198, 45, 55, 255)
+        pill_text = f"{change:+.2f}%"
+        pill_font = font(42)
+        pill_w = draw.textlength(pill_text, font=pill_font) + 56
+        pill_x1, pill_y0, pill_y1 = price_right, 382, 452
+        draw.rounded_rectangle([pill_x1 - pill_w, pill_y0, pill_x1, pill_y1], radius=35, fill=pill_bg)
+        draw.text((pill_x1 - pill_w // 2, (pill_y0 + pill_y1) // 2), pill_text,
+                  font=pill_font, fill=pill_fg, anchor="mm")
+        arrow = "▲" if positive else "▼"
+        draw.ellipse([pill_x1 - pill_w - 92, pill_y0 + 8, pill_x1 - pill_w - 10, pill_y1 - 8],
+                     outline=(198, 206, 216, 255), width=3)
+        draw.text((pill_x1 - pill_w - 51, (pill_y0 + pill_y1) // 2 + 2), arrow,
+                  font=font(30), fill=pill_fg, anchor="mm")
+
+    # live sparkline with left axis labels (values shown in Toman)
+    factor = 0.1 if key in _TGJU_DEFS else (float(view["toman"]) / history[-1] if history and history[-1] else 1.0)
     lo, hi = min(history), max(history)
     pad = (hi - lo) * 0.12 or hi * 0.01 or 1.0
     lo, hi = lo - pad, hi + pad
-    x0, x1 = int(width * 0.05), int(width * 0.62)
-    y0, y1 = int(height * 0.30), int(height * 0.82)
+    axis_font = font(30)
+    axis_labels = [f"{(lo + (hi - lo) * frac) * factor:,.0f}" for frac in (0.0, 0.5, 1.0)]
+    label_w = max(draw.textlength(label, font=axis_font) for label in axis_labels)
+    x0 = int(max(210, min(430, 96 + label_w)))
+    x1 = 1465
+    y0, y1 = 505, 735
+    for frac, label in zip((0.0, 0.5, 1.0), axis_labels):
+        yy = y1 - (y1 - y0) * frac
+        draw.line([(x0, yy), (x1, yy)], fill=(214, 220, 228, 255), width=2)
+        draw.text((x0 - 18, yy), label, font=axis_font, fill=(130, 138, 150, 255), anchor="rm")
     points = [
         (x0 + (x1 - x0) * i / (len(history) - 1), y1 - (y1 - y0) * (v - lo) / (hi - lo))
         for i, v in enumerate(history)
     ]
-    area = Image.new("RGBA", base.size, (0, 0, 0, 0))
-    ImageDraw.Draw(area).polygon(points + [(points[-1][0], y1), (points[0][0], y1)], fill=(30, 200, 180, 46))
-    img = Image.alpha_composite(base, area)
-    glow = Image.new("RGBA", base.size, (0, 0, 0, 0))
-    gd = ImageDraw.Draw(glow)
-    for wdt, alpha in ((16, 36), (8, 80), (4, 200)):
-        gd.line(points, fill=(110, 255, 210, alpha), width=wdt, joint="curve")
-    img = Image.alpha_composite(img, glow)
+    trend_up = change >= 0 if change is not None else history[-1] >= history[0]
+    line_color = (34, 160, 107) if trend_up else (229, 72, 77)
+    area = Image.new("RGBA", (width, height), (0, 0, 0, 0))
+    ImageDraw.Draw(area).polygon(points + [(points[-1][0], y1), (points[0][0], y1)], fill=line_color + (46,))
+    img = Image.alpha_composite(img, area)
     draw = ImageDraw.Draw(img)
+    draw.line(points, fill=line_color + (255,), width=6, joint="curve")
     lx, ly = points[-1]
-    draw.ellipse([lx - 13, ly - 13, lx + 13, ly + 13], fill=(225, 255, 245, 255))
-    symbol, code, accent, fg = _emblem_for(key)
-    cx, cy, r = int(width * 0.79), int(height * 0.40), int(width * 0.135)
-    rgb = tuple(int(accent[i:i + 2], 16) for i in (1, 3, 5))
-    fg_rgb = tuple(int(fg[i:i + 2], 16) for i in (1, 3, 5))
-    draw.ellipse([cx - r + 10, cy - r + 14, cx + r + 10, cy + r + 14], fill=(0, 0, 0, 110))
-    draw.ellipse([cx - r, cy - r, cx + r, cy + r], fill=rgb + (255,),
-                 outline=tuple(int(v * 0.55) for v in rgb) + (255,), width=5)
-    inner = int(r * 0.8)
-    draw.ellipse([cx - inner, cy - inner, cx + inner, cy + inner], outline=(255, 255, 255, 110), width=3)
-    font_path = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
-    try:
-        font = ImageFont.truetype(font_path, int(r * (1.25 if len(symbol) == 1 else 0.62 if len(symbol) <= 3 else 0.45)))
-        label_font = ImageFont.truetype(font_path, int(r * 0.34))
-    except OSError:
-        font = ImageFont.load_default()
-        label_font = font
-    draw.text((cx, cy), symbol, font=font, fill=fg_rgb + (255,), anchor="mm")
-    ly = cy + r + int(height * 0.045)
-    draw.text((cx, ly), code, font=label_font, fill=(235, 245, 255, 255), anchor="mm")
-    bar_w = int(r * 1.15)
-    bar_y = ly + int(height * 0.045)
-    draw.rounded_rectangle([cx - bar_w // 2, bar_y, cx + bar_w // 2, bar_y + 10], radius=5, fill=rgb + (230,))
+    draw.ellipse([lx - 11, ly - 11, lx + 11, ly + 11], fill=line_color + (255,), outline=(255, 255, 255, 255), width=4)
+
+    footer_font = font(40)
+    draw.text((width // 2, 848), _FOOTER, font=footer_font, fill=(255, 255, 255, 255), anchor="mm")
+
     out = io.BytesIO()
-    img.convert("RGB").save(out, format="JPEG", quality=88)
+    img.convert("RGB").save(out, format="JPEG", quality=90)
     data = out.getvalue()
     _RENDER_CACHE[cache_key] = (now, data)
     return data
@@ -495,7 +599,7 @@ async def _reply_price(message: Message, text: str, key: str, view: dict[str, An
         try:
             history = await _history_for(key, view)
             if len(history) >= 3:
-                data = await asyncio.to_thread(_render_live_photo, key, history)
+                data = await asyncio.to_thread(_render_live_photo, key, view, history)
                 await message.reply_photo(
                     BufferedInputFile(data, filename="price.jpg"), caption=text, reply_markup=keyboard,
                 )
@@ -597,7 +701,7 @@ async def price_refresh(query: CallbackQuery) -> None:
         try:
             history = await _history_for(key, view)  # type: ignore[possibly-undefined]
             if len(history) >= 3:
-                live_photo = await asyncio.to_thread(_render_live_photo, key, history)
+                live_photo = await asyncio.to_thread(_render_live_photo, key, view, history)
         except Exception as exc:  # noqa: BLE001
             log.warning("price_live_photo_failed", error=str(exc)[:200])
     if live_photo is not None and callable(edit_media):
