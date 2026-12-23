@@ -63,11 +63,11 @@ def test_format_single_tgju_in_toman() -> None:
 async def test_currency_word_handler_replies_with_toman_price(monkeypatch) -> None:
     monkeypatch.setattr(prices, "_get_tgju_items", AsyncMock(return_value=dict(TGJU_ROWS)))
     monkeypatch.setattr(prices, "_get_wallex_items", AsyncMock(return_value=dict(WALLEX_ROWS)))
-    message = SimpleNamespace(text="دلار", reply=AsyncMock())
+    message = SimpleNamespace(text="دلار", reply=AsyncMock(), reply_photo=AsyncMock())
 
     await prices.currency_word(message)
 
-    text = message.reply.await_args.args[0]
+    text = message.reply_photo.await_args.kwargs["caption"]
     assert "۲۸۹٬۵۰۰ تومان" in text
 
 
@@ -76,14 +76,14 @@ async def test_price_command_single_and_list(monkeypatch) -> None:
     monkeypatch.setattr(prices, "_get_tgju_items", AsyncMock(return_value=dict(TGJU_ROWS)))
     monkeypatch.setattr(prices, "_get_wallex_items", AsyncMock(return_value=dict(WALLEX_ROWS)))
 
-    single = SimpleNamespace(reply=AsyncMock())
+    single = SimpleNamespace(reply=AsyncMock(), reply_photo=AsyncMock())
     await prices.price_command(single, SimpleNamespace(args="btc"))
-    assert "بیت‌کوین" in single.reply.await_args.args[0]
-    assert "تومان" in single.reply.await_args.args[0]
+    assert "بیت‌کوین" in single.reply_photo.await_args.kwargs["caption"]
+    assert "تومان" in single.reply_photo.await_args.kwargs["caption"]
 
-    listing = SimpleNamespace(reply=AsyncMock())
+    listing = SimpleNamespace(reply=AsyncMock(), reply_photo=AsyncMock())
     await prices.price_command(listing, SimpleNamespace(args=""))
-    text = listing.reply.await_args.args[0]
+    text = listing.reply_photo.await_args.kwargs["caption"]
     assert "دلار" in text and "یورو" in text and "تومان" in text
 
 
@@ -104,10 +104,12 @@ async def test_price_command_unknown_and_failure(monkeypatch) -> None:
 async def test_price_refresh_edits_message(monkeypatch) -> None:
     monkeypatch.setattr(prices, "_get_tgju_items", AsyncMock(return_value=dict(TGJU_ROWS)))
     monkeypatch.setattr(prices, "_get_wallex_items", AsyncMock(return_value=dict(WALLEX_ROWS)))
-    edited = SimpleNamespace(edit_text=AsyncMock())
+    assert prices._BANNER.is_file()
+    edited = SimpleNamespace(photo=[object()], edit_caption=AsyncMock(), edit_text=AsyncMock())
     query = SimpleNamespace(data="price:refresh:price_dollar_rl", answer=AsyncMock(), message=edited)
 
     await prices.price_refresh(query)
 
-    edited.edit_text.assert_awaited_once()
-    assert "تومان" in edited.edit_text.await_args.args[0]
+    edited.edit_caption.assert_awaited_once()
+    edited.edit_text.assert_not_awaited()
+    assert "تومان" in edited.edit_caption.await_args.args[0]

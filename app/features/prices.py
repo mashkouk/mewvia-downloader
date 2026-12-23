@@ -10,6 +10,7 @@ import asyncio
 import re
 import time
 from contextlib import suppress
+from pathlib import Path
 from html import unescape
 from typing import Any
 
@@ -17,7 +18,7 @@ import aiohttp
 from aiogram import F, Router
 from aiogram.exceptions import TelegramBadRequest
 from aiogram.filters import BaseFilter, Command, CommandObject
-from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
+from aiogram.types import CallbackQuery, FSInputFile, InlineKeyboardButton, InlineKeyboardMarkup, Message
 
 from app.core.logging import get_logger
 from app.core.units import fa_digits
@@ -94,6 +95,7 @@ _WALLEX_DEFS: dict[str, tuple[str, str, list[str]]] = {
 }
 _MAIN_KEYS = ["price_dollar_rl", "price_eur", "price_gbp", "price_aed", "price_sar",
               "geram18", "sekee", "BTC", "USDT"]
+_BANNER = Path(__file__).resolve().parents[2] / "assets" / "price-banner.jpg"
 
 
 def _normalize(text: str) -> str:
@@ -322,6 +324,14 @@ def format_main_list(views: list[dict[str, Any]]) -> str:
     return "\n".join(lines)
 
 
+async def _reply_price(message: Message, text: str, key: str) -> None:
+    keyboard = _refresh_keyboard(key)
+    if _BANNER.is_file():
+        await message.reply_photo(FSInputFile(_BANNER), caption=text, reply_markup=keyboard)
+    else:
+        await message.reply(text, reply_markup=keyboard)
+
+
 def _refresh_keyboard(key: str = "all") -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=[[
         InlineKeyboardButton(text="🔄 به‌روزرسانی", callback_data=f"price:refresh:{key}"),
@@ -359,7 +369,7 @@ async def currency_word(message: Message) -> None:
     if view is None:
         await message.reply("⚠️ قیمت این مورد الان در دسترس نیست.")
         return
-    await message.reply(format_single(view), reply_markup=_refresh_keyboard(key))
+    await _reply_price(message, format_single(view), key)
 
 
 @router.message(Command("price", "prices", "coin", "coins"))
@@ -375,14 +385,14 @@ async def price_command(message: Message, command: CommandObject) -> None:
             if view is None:
                 await message.reply("⚠️ قیمت این مورد الان در دسترس نیست.")
                 return
-            await message.reply(format_single(view), reply_markup=_refresh_keyboard(key))
+            await _reply_price(message, format_single(view), key)
             return
         views = await _main_views()
     except Exception as exc:  # noqa: BLE001
         log.warning("price_fetch_failed", error=str(exc)[:200])
         await message.reply("⚠️ دریافت قیمت‌ها ناموفق بود؛ چند لحظه دیگر دوباره تلاش کن.")
         return
-    await message.reply(format_main_list(views), reply_markup=_refresh_keyboard())
+    await _reply_price(message, format_main_list(views), "all")
 
 
 @router.callback_query(F.data.startswith("price:refresh"))
@@ -402,7 +412,11 @@ async def price_refresh(query: CallbackQuery) -> None:
         log.warning("price_refresh_failed", error=str(exc)[:200])
         await query.answer("به‌روزرسانی قیمت‌ها ناموفق بود.", show_alert=True)
         return
+    edit_caption = getattr(query.message, "edit_caption", None)
     edit_text = getattr(query.message, "edit_text", None)
-    if callable(edit_text):
+    if getattr(query.message, "photo", None) and callable(edit_caption):
+        with suppress(TelegramBadRequest):
+            await edit_caption(text, reply_markup=_refresh_keyboard(key))
+    elif callable(edit_text):
         with suppress(TelegramBadRequest):
             await edit_text(text, reply_markup=_refresh_keyboard(key))
