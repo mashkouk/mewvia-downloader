@@ -1078,7 +1078,7 @@ async def currency_word(message: Message) -> None:
         if not _is_bare_price_request(message.text or ""):
             return
         try:
-            views = await _main_views()
+            views = await _main_views(force=True)
         except Exception as exc:  # noqa: BLE001 - user-facing failure, keep it short
             log.warning("price_fetch_failed", error=str(exc)[:200])
             await message.reply("⚠️ دریافت قیمت‌ها ناموفق بود؛ چند لحظه دیگر دوباره تلاش کن.")
@@ -1086,7 +1086,7 @@ async def currency_word(message: Message) -> None:
         await _reply_price(message, format_main_list(views), "all")
         return
     try:
-        view = await _resolve_view(key)
+        view = await _resolve_view(key, force=True)
     except Exception as exc:  # noqa: BLE001 - user-facing failure, keep it short
         log.warning("tgju_price_failed", error=str(exc)[:200])
         await message.reply("⚠️ دریافت قیمت ناموفق بود؛ چند لحظه دیگر دوباره تلاش کن.")
@@ -1113,7 +1113,7 @@ async def price_command(message: Message, command: CommandObject) -> None:
             if key is None:
                 await message.reply("⚠️ این ارز پشتیبانی نمی‌شود.\nاسم فارسی ارز را بنویس؛ مثل «دلار» یا «یورو».")
                 return
-            view = await _resolve_view(key)
+            view = await _resolve_view(key, force=True)
             if view is None:
                 await message.reply("⚠️ قیمت این مورد الان در دسترس نیست.")
                 return
@@ -1124,7 +1124,7 @@ async def price_command(message: Message, command: CommandObject) -> None:
                 text = format_single(view, change24, change1h)
             await _reply_price(message, text, key, view)
             return
-        views = await _main_views()
+        views = await _main_views(force=True)
     except Exception as exc:  # noqa: BLE001
         log.warning("price_fetch_failed", error=str(exc)[:200])
         await message.reply("⚠️ دریافت قیمت‌ها ناموفق بود؛ چند لحظه دیگر دوباره تلاش کن.")
