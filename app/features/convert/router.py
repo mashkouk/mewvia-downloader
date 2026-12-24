@@ -14,7 +14,7 @@ from pathlib import Path
 from aiogram import Bot, F, Router
 from aiogram.enums import ChatType
 from aiogram.filters import Command, StateFilter
-from aiogram.types import CallbackQuery, FSInputFile, InlineKeyboardButton, InlineKeyboardMarkup, Message, User
+from aiogram.types import CallbackQuery, FSInputFile, InlineKeyboardButton, InlineKeyboardMarkup, InputSticker, Message, User
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.callbacks.convert import ConvertCB
@@ -106,6 +106,61 @@ async def convert_command(message: Message) -> None:
     await _prompt(target_msg, kind, file_id, file_size, owner=message.from_user)
 
 
+async def _send_pack_sticker(
+    bot: Bot, chat_id: int, reply_to_id: int | None, user_id: int, file_path: Path, target_id: str
+) -> bool:
+    """Put the converted sticker into the user's own bot sticker set and send it from there.
+
+    A sticker sent standalone belongs to no set, so Telegram clients offer no
+    way to save it; the same sticker inside a set can be added to the user's
+    own packs. Returns False (caller falls back to a plain send) on any error.
+    """
+    try:
+        me = await bot.me()
+        bot_name = ((me.username or "leechermashkoukbot") if me else "leechermashkoukbot").lower()
+    except Exception:  # noqa: BLE001
+        bot_name = "leechermashkoukbot"
+    set_name = f"mewvia_{user_id}_by_{bot_name}"
+    input_sticker = InputSticker(
+        sticker=FSInputFile(file_path),
+        emoji_list=["🎞️"],
+        format="video" if target_id == TARGET_WEBM_STICKER.id else "static",
+    )
+    try:
+        existing = None
+        try:
+            existing = await bot.get_sticker_set(set_name)
+        except Exception:  # noqa: BLE001
+            existing = None
+        if existing:
+            await bot.add_sticker_to_set(user_id=user_id, name=set_name, sticker=input_sticker)
+        else:
+            await bot.create_new_sticker_set(
+                user_id=user_id,
+                name=set_name,
+                title="Mewvia Stickers",
+                stickers=[input_sticker],
+                sticker_type="custom",
+            )
+        sticker_set = await bot.get_sticker_set(set_name)
+        file_id = sticker_set.stickers[-1].file_id
+        sent_msg = await bot.send_sticker(
+            chat_id=chat_id, sticker=file_id, reply_to_message_id=reply_to_id
+        )
+        try:
+            await bot.send_message(
+                chat_id,
+                f"📦 استیکر در پک شما ذخیره شد:\nhttps://t.me/addstickers/{set_name}",
+                reply_to_message_id=sent_msg.message_id if sent_msg else reply_to_id,
+            )
+        except Exception:  # noqa: BLE001
+            pass
+        return True
+    except Exception as exc:  # noqa: BLE001
+        log.warning("pack_sticker_failed", user=user_id, error=str(exc)[:300])
+        return False
+
+
 @router.callback_query(ConvertCB.filter())
 async def process_conversion(
     query: CallbackQuery,
@@ -180,9 +235,13 @@ async def process_conversion(
             elapsed_ms = int((time.perf_counter() - start_time) * 1000)
             input_file_obj = FSInputFile(output.path)
             if target_spec.id in (TARGET_WEBP.id, TARGET_WEBM_STICKER.id):
-                await bot.send_sticker(
-                    chat_id=msg.chat.id, sticker=input_file_obj, reply_to_message_id=reply_to_id
+                packed = await _send_pack_sticker(
+                    bot, msg.chat.id, reply_to_id, user_id, output.path, target_spec.id
                 )
+                if not packed:
+                    await bot.send_sticker(
+                        chat_id=msg.chat.id, sticker=input_file_obj, reply_to_message_id=reply_to_id
+                    )
             elif target_spec.id == TARGET_GIF.id:
                 await bot.send_animation(
                     chat_id=msg.chat.id, animation=input_file_obj, reply_to_message_id=reply_to_id
