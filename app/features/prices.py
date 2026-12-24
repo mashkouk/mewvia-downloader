@@ -306,6 +306,7 @@ def _parse_tgju_rows(payload: Any) -> dict[str, dict[str, Any]]:
 async def _fetch_tgju_profile_price(session: aiohttp.ClientSession, slug: str) -> dict[str, Any] | None:
     async with session.get(
         f"https://www.tgju.org/profile/{slug}",
+        params={"_": int(time.time())},
         headers={"User-Agent": "Mozilla/5.0"},
     ) as response:
         response.raise_for_status()
@@ -324,7 +325,10 @@ async def _fetch_tgju_items() -> dict[str, dict[str, Any]]:
         async def fetch_category(category: int) -> dict[str, dict[str, Any]]:
             async with session.get(
                 "https://api.tgju.org/v1/market/list-data",
-                params={"category_ids": category, "extra_data": 1, "lang": "fa", "start": 0, "length": 200},
+                # The CDN serves a stale cached variant for the canonical URL
+                # (date falls back to a bare day); a changing query value
+                # bypasses it and returns the live tick.
+                params={"category_ids": category, "extra_data": 1, "lang": "fa", "start": 0, "length": 200, "_": int(time.time())},
             ) as response:
                 response.raise_for_status()
                 return _parse_tgju_rows(await response.json())
@@ -347,7 +351,9 @@ async def _fetch_tgju_items() -> dict[str, dict[str, Any]]:
 async def _fetch_wallex_items() -> dict[str, dict[str, Any]]:
     timeout = aiohttp.ClientTimeout(total=20)
     async with aiohttp.ClientSession(timeout=timeout) as session:
-        async with session.get("https://api.wallex.ir/v1/markets") as response:
+        async with session.get(
+            "https://api.wallex.ir/v1/markets", params={"_": int(time.time())}
+        ) as response:
             response.raise_for_status()
             payload = await response.json()
     symbols = ((payload or {}).get("result") or {}).get("symbols") or {}
