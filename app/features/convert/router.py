@@ -7,13 +7,14 @@ their existing mirror-link flow, so they are only converted via ``/convert``.
 
 from __future__ import annotations
 
+import re
 import tempfile
 import time
 from pathlib import Path
 
 from aiogram import Bot, F, Router
 from aiogram.enums import ChatType
-from aiogram.filters import Command, StateFilter
+from aiogram.filters import BaseFilter, Command, StateFilter
 from aiogram.types import CallbackQuery, FSInputFile, InlineKeyboardButton, InlineKeyboardMarkup, InputSticker, Message, User
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -94,7 +95,7 @@ async def handle_incoming_media(message: Message, settings: Settings) -> None:
 async def convert_command(message: Message) -> None:
     resolved = resolve_media_message(message)
     if not resolved:
-        await message.reply("🎞️ یه مدیا رو ریپلای کن و دستور /convert رو بفرست تا به گیف یا استیکر تبدیلش کنم.")
+        await message.reply("🎞️ یه مدیا رو ریپلای کن و «تبدیل» یا دستور /convert رو بفرست تا به گیف یا استیکر تبدیلش کنم.")
         return
     (_kind, _obj, file_id, file_size), target_msg = resolved
     kind = _kind
@@ -150,6 +151,21 @@ async def _send_pack_sticker(
     except Exception as exc:  # noqa: BLE001
         log.warning("pack_sticker_failed", user=user_id, error=str(exc)[:300])
         return False
+
+
+class _BareConvertWordFilter(BaseFilter):
+    async def __call__(self, message: Message) -> bool:
+        if not message.text:
+            return False
+        core = message.text.strip().lower().replace("ي", "ی").replace("ك", "ک").replace("\u200c", " ")
+        core = re.sub(r"[؟?!.,;:«»\"'`~|/\\\-_()\[\]{}<>*+#@%]", " ", core)
+        core = re.sub(r"\s+", " ", core).strip()
+        return core in ("تبدیل", "تبدیل کن", "تبدیل کنید", "تبدیلش کن")
+
+
+@router.message(_BareConvertWordFilter())
+async def convert_word(message: Message) -> None:
+    await convert_command(message)
 
 
 @router.callback_query(ConvertCB.filter())
