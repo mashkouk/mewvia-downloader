@@ -143,17 +143,9 @@ async def _send_pack_sticker(
             )
         sticker_set = await bot.get_sticker_set(set_name)
         file_id = sticker_set.stickers[-1].file_id
-        sent_msg = await bot.send_sticker(
+        await bot.send_sticker(
             chat_id=chat_id, sticker=file_id, reply_to_message_id=reply_to_id
         )
-        try:
-            await bot.send_message(
-                chat_id,
-                f"📦 استیکر در پک شما ذخیره شد:\nhttps://t.me/addstickers/{set_name}",
-                reply_to_message_id=sent_msg.message_id if sent_msg else reply_to_id,
-            )
-        except Exception:  # noqa: BLE001
-            pass
         return True
     except Exception as exc:  # noqa: BLE001
         log.warning("pack_sticker_failed", user=user_id, error=str(exc)[:300])
