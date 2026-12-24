@@ -229,6 +229,30 @@ def _match_amount(text: str) -> tuple[float, str] | None:
     return None
 
 
+def _is_bare_price_request(text: str) -> bool:
+    """True for a bare «قیمت» (optionally «قیمت چنده/امروز») with no currency named.
+
+    Such messages run the plain /price command (the main list) instead of a
+    single-currency answer.
+    """
+    core = _normalize(text or "")
+    if not core or core.startswith("/"):
+        return False
+    if _match_key(text) or _match_amount(text):
+        return False
+    for prefix in ("قیمت ", "نرخ "):
+        if core.startswith(prefix):
+            core = core[len(prefix):].strip()
+            break
+    for suffix in (" امروز چنده", " چنده", " چند است", " چند", " امروز"):
+        if core.endswith(suffix):
+            core = core[:-len(suffix)].strip()
+            break
+    if core in ("چنده", "چند", "چند است", "امروز"):
+        core = ""
+    return core in ("", "قیمت", "نرخ")
+
+
 def _fa_usd(value: float) -> str:
     return fa_digits(f"{value:,.2f}").replace(",", "٬")
 
@@ -1040,7 +1064,10 @@ async def _main_views(*, force: bool = False) -> list[dict[str, Any]]:
 
 class _CurrencyWordFilter(BaseFilter):
     async def __call__(self, message: Message) -> bool:
-        return bool(message.text and (_match_key(message.text) or _match_amount(message.text)))
+        return bool(
+            message.text
+            and (_match_key(message.text) or _match_amount(message.text) or _is_bare_price_request(message.text))
+        )
 
 
 @router.message(_CurrencyWordFilter())
@@ -1048,6 +1075,15 @@ async def currency_word(message: Message) -> None:
     amount_match = _match_amount(message.text or "")
     key = amount_match[1] if amount_match else _match_key(message.text or "")
     if key is None:
+        if not _is_bare_price_request(message.text or ""):
+            return
+        try:
+            views = await _main_views()
+        except Exception as exc:  # noqa: BLE001 - user-facing failure, keep it short
+            log.warning("price_fetch_failed", error=str(exc)[:200])
+            await message.reply("⚠️ دریافت قیمت‌ها ناموفق بود؛ چند لحظه دیگر دوباره تلاش کن.")
+            return
+        await _reply_price(message, format_main_list(views), "all")
         return
     try:
         view = await _resolve_view(key)
