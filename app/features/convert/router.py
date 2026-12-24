@@ -14,7 +14,7 @@ from pathlib import Path
 from aiogram import Bot, F, Router
 from aiogram.enums import ChatType
 from aiogram.filters import Command, StateFilter
-from aiogram.types import CallbackQuery, FSInputFile, InlineKeyboardButton, InlineKeyboardMarkup, Message
+from aiogram.types import CallbackQuery, FSInputFile, InlineKeyboardButton, InlineKeyboardMarkup, Message, User
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.callbacks.convert import ConvertCB
@@ -49,16 +49,19 @@ def _convert_keyboard(kind: MediaKind) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
-async def _prompt(message: Message, kind: MediaKind, file_id: str, file_size: int) -> None:
+async def _prompt(
+    message: Message, kind: MediaKind, file_id: str, file_size: int, owner: User | None = None
+) -> None:
     sent_msg = await message.reply(t("convert.choose_target"), reply_markup=_convert_keyboard(kind))
+    owner_user = owner or message.from_user
     if sent_msg is None:
-        log.warning("convert_prompt_send_failed", user=message.from_user.id if message.from_user else 0)
+        log.warning("convert_prompt_send_failed", user=owner_user.id if owner_user else 0)
         return
     await store_panel(
         chat_id=message.chat.id,
         message_id=sent_msg.message_id,
-        owner_id=message.from_user.id if message.from_user else 0,
-        owner_name=message.from_user.first_name if message.from_user else "کاربر",
+        owner_id=owner_user.id if owner_user else 0,
+        owner_name=owner_user.first_name if owner_user else "کاربر",
         reply_to_message_id=message.message_id,
         kind=kind.value,
         file_id=file_id,
@@ -98,7 +101,9 @@ async def convert_command(message: Message) -> None:
     if kind in (MediaKind.AUDIO, MediaKind.VOICE, MediaKind.STICKER_ANIMATED):
         await message.reply("⚠️ این نوع مدیا قابل تبدیل نیست.")
         return
-    await _prompt(target_msg, kind, file_id, file_size)
+    # The panel belongs to whoever issued /convert, not to the media sender:
+    # in groups the replied-to message is usually someone else's media.
+    await _prompt(target_msg, kind, file_id, file_size, owner=message.from_user)
 
 
 @router.callback_query(ConvertCB.filter())
