@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 import shutil
 from collections.abc import Awaitable, Callable
 from pathlib import Path
@@ -14,7 +15,7 @@ from aiogram.client.session.aiohttp import AiohttpSession
 from aiogram.client.telegram import TelegramAPIServer
 from aiogram.dispatcher.event.bases import UNHANDLED
 from aiogram.enums import ChatType, ParseMode
-from aiogram.filters import Command, CommandObject
+from aiogram.filters import BaseFilter, Command, CommandObject
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.storage.memory import MemoryStorage
 from aiogram.fsm.storage.redis import RedisStorage
@@ -36,6 +37,53 @@ HOME = (
     "دنبال آهنگی یا لینک مستقیم داری؟ دکمه‌های پایین رو ببین."
 )
 LYRICS_HELP = "برای پیدا کردن متن آهنگ، این‌طوری بفرست: <code>/lyrics نام خواننده | نام آهنگ</code>"
+
+
+class _BareHelpWordFilter(BaseFilter):
+    """Whole-message «راهنما» trigger, mirroring the bare قیمت/تبدیل words."""
+
+    async def __call__(self, message: Message) -> bool:
+        if not message.text:
+            return False
+        core = message.text.strip().lower().replace("ي", "ی").replace("ك", "ک").replace("\u200c", " ")
+        core = re.sub(r"[؟?!.,;:«»\"'`~|/\\\-_()\[\]{}<>*+#@%]", " ", core)
+        core = re.sub(r"\s+", " ", core).strip()
+        return core == "راهنما"
+
+
+def _help_text(*, admin: bool = False, owner: bool = False) -> str:
+    lines = [
+        "<b>🤖 راهنمای بات و دستورات</b>",
+        "",
+        "🏠 <code>/start</code> — بازگشت به منوی اصلی",
+        "⬇️ <code>/dl</code> — دانلود مدیا با لینک",
+        "📎 <code>/dme</code> — ارسال فایل از لینک مستقیم (فقط پی‌وی)",
+        "🎵 <code>/music</code> — جست‌وجوی آهنگ",
+        "🎤 <code>/lyrics نام خواننده | نام آهنگ</code> — متن ترانهٔ آهنگ",
+        "🎧 <code>/shazam</code> — تشخیص آهنگ؛ روی ویس یا موزیک ریپلای کن",
+        "💰 <code>/price</code> — قیمت ارزها و طلا؛ گفتن «قیمت» یا اسم ارز هم کار می‌کند",
+        "🎞️ <code>/convert</code> — تبدیل مدیا به گیف/استیکر؛ با ریپلای و گفتن «تبدیل» هم می‌شود",
+        "📥 ارسال لینک مدیا در چت — دانلود مستقیم",
+        "🖼 ارسال عکس یا استیکر در پی‌وی — پنل تبدیل باز می‌شود",
+    ]
+    if admin:
+        lines += [
+            "",
+            "<b>👑 دستورات ادمین</b>",
+            "⚙️ <code>/status</code> — وضعیت ربات",
+            "🍪 <code>/cookie</code> — مدیریت کوکی اینستاگرام",
+            "🧹 دکمه «پاکسازی هارد» در منوی اصلی — پاکسازی کش و فایل‌های موقت",
+        ]
+    if owner:
+        lines += [
+            "",
+            "<b>🔧 دستورات مالک</b>",
+            "🎚️ <code>/botapi</code> — پنل تنظیمات بات‌اپ‌آی",
+            "👥 <code>/access</code> — مدیریت دسترسی کاربران و گروه‌ها",
+            "🔗 <code>/limits</code> — تنظیم سقف حجم دانلود (پی‌وی/گروه/میرور)",
+            "🔗 <code>/mirrorurl</code> — تنظیم نشانی لینک میرور فایل‌ها",
+        ]
+    return "\n".join(lines)
 
 
 class AccessMiddleware(BaseMiddleware):
@@ -240,13 +288,25 @@ def _home_router() -> Router:
             InlineKeyboardButton(text="‹ بازگشت به منو", callback_data=MenuCB(target="home").pack()),
         ]]))
 
-    @router.message(Command("start", "help"), F.chat.type == ChatType.PRIVATE)
+    @router.message(Command("start"), F.chat.type == ChatType.PRIVATE)
     async def home(message: Message, state: FSMContext, settings: Settings) -> None:
         await state.clear()
         user_id = message.from_user.id if message.from_user else None
         await send_rich(message, text_blocks(HOME), HOME, markup=_home_keyboard(
             settings.is_admin(user_id), bot_api_owner=user_id is not None and user_id == settings.bot_api_owner_id,
         ))
+
+    @router.message(Command("help"))
+    async def help_command(message: Message, settings: Settings) -> None:
+        user_id = message.from_user.id if message.from_user else None
+        await message.reply(_help_text(
+            admin=settings.is_admin(user_id),
+            owner=user_id is not None and user_id == settings.bot_api_owner_id,
+        ))
+
+    @router.message(_BareHelpWordFilter())
+    async def help_word(message: Message, settings: Settings) -> None:
+        await help_command(message, settings)
 
     @router.callback_query(MenuCB.filter(F.target.in_({"root", "home", "main", "admin"})))
     async def home_callback(query: CallbackQuery, state: FSMContext, settings: Settings) -> None:
