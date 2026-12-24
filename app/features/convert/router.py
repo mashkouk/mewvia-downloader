@@ -140,7 +140,6 @@ async def _send_pack_sticker(
                 name=set_name,
                 title="Mewvia Stickers",
                 stickers=[input_sticker],
-                sticker_type="custom",
             )
         sticker_set = await bot.get_sticker_set(set_name)
         file_id = sticker_set.stickers[-1].file_id
