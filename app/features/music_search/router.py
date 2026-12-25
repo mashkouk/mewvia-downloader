@@ -21,6 +21,7 @@ from app.core.logging import get_logger
 from app.core.quota import check_daily_quota
 from app.core.units import fa_digits, human_bytes
 from app.db.repo import ConversionRepo
+from app.features.downloader.music_buttons import quality_keyboard
 from app.features.registry import Feature, register
 from app.media.downloader import download_audio, download_spotify_track
 from app.media.jobs import run_media_job
@@ -535,6 +536,11 @@ async def select_and_download_track(
                 f"{registry.text('clock')} <b>مدت زمان:</b> <code>{dur_val}</code>"
             )
 
+            quality_kb = await quality_keyboard(
+                chat_id=query.message.chat.id, owner_id=user_id,
+                title=track.title, artist=track.artist, lyrics=lyrics or "",
+                audio_path=downloaded_file,
+            )
             sent_audio = await bot.send_audio(
                 chat_id=query.message.chat.id,
                 audio=FSInputFile(downloaded_file),
@@ -542,6 +548,7 @@ async def select_and_download_track(
                 performer=track.artist[:64],
                 caption=caption[:1024],
                 reply_to_message_id=reply_to_id,
+                reply_markup=quality_kb,
             )
 
             if sent_audio and sent_audio.audio:

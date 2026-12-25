@@ -586,6 +586,7 @@ async def _perform_download(
 
                 video_kb = await music_keyboard(
                     chat_id, user_id, "video", preview=await prepare_preview(downloaded_file, work_dir, settings),
+                    audio_path=downloaded_file,
                 )
                 await _edit_status(status_msg, f"<b>⬆️ ارسال ویدیو</b>\n<code>{render_activity_bar()}</code>\nدر حال ارسال به تلگرام…")
                 sent_video = await bot.send_video(
@@ -679,7 +680,7 @@ async def _perform_download(
                     description=description,
                 )
 
-                audio_kb = await music_keyboard(chat_id, user_id, "audio", title=title, artist=str(uploader), lyrics=lyrics or "")
+                audio_kb = await music_keyboard(chat_id, user_id, "audio", title=title, artist=str(uploader), lyrics=lyrics or "", audio_path=downloaded_file)
                 await _edit_status(status_msg, f"<b>⬆️ ارسال آهنگ</b>\n<code>{render_activity_bar()}</code>\nدر حال ارسال به تلگرام…")
                 sent_audio = await bot.send_audio(
                     chat_id=chat_id,
@@ -803,6 +804,7 @@ async def _perform_download(
 
                         video_kb = await music_keyboard(
                             chat_id, user_id, "video", preview=await prepare_preview(single_file, work_dir, settings),
+                            audio_path=single_file,
                         )
                         sent_v = await bot.send_video(
                             chat_id=chat_id,
@@ -925,6 +927,7 @@ async def _perform_download(
                                     reply_markup=await music_keyboard(
                                         chat_id, user_id, "video",
                                         preview=await prepare_preview(single_item, work_dir, settings),
+                                        audio_path=single_item,
                                     ),
                                 )
                             else:
@@ -1005,7 +1008,7 @@ async def _perform_download(
                     f"{registry.text('spotify')} <b>{html.quote(title)}</b>\n"
                     f"{registry.text('user')} <b>خواننده:</b> {html.quote(str(uploader))}"
                 )
-                audio_kb = await music_keyboard(chat_id, user_id, "audio", title=title, artist=str(uploader), lyrics=lyrics or "")
+                audio_kb = await music_keyboard(chat_id, user_id, "audio", title=title, artist=str(uploader), lyrics=lyrics or "", audio_path=downloaded_file)
                 await _edit_status(status_msg, f"<b>⬆️ ارسال آهنگ</b>\n<code>{render_activity_bar()}</code>\nدر حال ارسال به تلگرام…")
                 sent_audio = await bot.send_audio(
                     chat_id=chat_id,
@@ -1171,6 +1174,7 @@ async def _perform_download(
                                         reply_markup=await music_keyboard(
                                             chat_id, user_id, "video",
                                             preview=await prepare_preview(file_path, work_dir, settings),
+                                            audio_path=file_path,
                                         ),
                                     )
                                 else:
@@ -1183,6 +1187,7 @@ async def _perform_download(
                                         reply_to_message_id=reply_to_id,
                                         reply_markup=await music_keyboard(
                                             chat_id, user_id, "audio", title=it_title, artist=it_artist,
+                                            audio_path=file_path,
                                         ),
                                     )
                                 await asyncio.sleep(0.4)

@@ -29,7 +29,8 @@ from app.media.downloader import (
 )
 from app.media.ffmpeg import run_ffmpeg
 from app.media.jobs import run_media_job
-from app.media.lyrics import build_full_lyrics_message, fetch_lyrics
+from app.media.lyrics import build_full_lyrics_message, embed_lyrics_to_mp3, fetch_lyrics
+from app.media.probe import probe as probe_media
 from app.media.shazam import ShazamTrack, identify_music_from_file
 from app.ui.emoji import EmojiRegistry
 from app.ui.progress import render_activity_bar
@@ -46,7 +47,7 @@ _TTL = 3600
 
 
 class MusicFileCB(CallbackData, prefix="dlm"):
-    action: Literal["song", "lyrics"]
+    action: Literal["song", "lyrics", "q128", "q192", "q320", "qinfo"]
     token: str
 
 
@@ -73,15 +74,45 @@ async def prepare_preview(path: Path, work_dir: Path, settings: Settings) -> byt
         return None
 
 
+async def _probe_quality_label(audio_path: Path | None) -> str:
+    if audio_path is None:
+        return ""
+    try:
+        info = await probe_media(audio_path)
+    except Exception:  # noqa: BLE001 - quality label is best-effort display
+        return ""
+    if not info.audio_bitrate:
+        return ""
+    codec = (info.audio_codec or "").upper()
+    return f"{info.audio_bitrate}kbps {codec}".strip()
+
+
+def _quality_rows(token: str, quality: str) -> list[list[InlineKeyboardButton]]:
+    return [
+        [InlineKeyboardButton(
+            text=f"🎧 کیفیت فعلی: {quality}" if quality else "🎧 کیفیت فعلی",
+            callback_data=MusicFileCB(action="qinfo", token=token).pack(),
+        )],
+        [
+            InlineKeyboardButton(text="🎵 128kbps", callback_data=MusicFileCB(action="q128", token=token).pack()),
+            InlineKeyboardButton(text="🎵 192kbps", callback_data=MusicFileCB(action="q192", token=token).pack()),
+            InlineKeyboardButton(text="🎵 320kbps", callback_data=MusicFileCB(action="q320", token=token).pack()),
+        ],
+    ]
+
+
 async def music_keyboard(
     chat_id: int, owner_id: int, kind: Literal["audio", "video"], *,
     title: str = "", artist: str = "", lyrics: str | None = None,
     preview: bytes | None = None, source_message: Message | None = None, label: str = "",
+    audio_path: Path | None = None,
 ) -> InlineKeyboardMarkup:
     token = create_token()
+    quality = await _probe_quality_label(audio_path) if audio_path is not None else ""
     payload = {
         "kind": kind, "chat_id": chat_id, "owner_id": owner_id,
         "title": title, "artist": artist, "lyrics": lyrics[:3800] if lyrics else lyrics,
+        "quality": quality,
         "expires": time.time() + _TTL,
     }
     if source_message and source_message.video:
@@ -95,10 +126,29 @@ async def music_keyboard(
         if len(_PREVIEWS) > 32:
             _PREVIEWS.popitem(last=False)
     await store_download_context(token, payload)
-    return InlineKeyboardMarkup(inline_keyboard=[[
+    rows = [[
         InlineKeyboardButton(text=f"🎵 آهنگ{label}", callback_data=MusicFileCB(action="song", token=token).pack()),
         InlineKeyboardButton(text=f"📝 متن آهنگ{label}", callback_data=MusicFileCB(action="lyrics", token=token).pack()),
-    ]])
+    ]]
+    if audio_path is not None:
+        rows.extend(_quality_rows(token, quality))
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+async def quality_keyboard(
+    chat_id: int, owner_id: int, *,
+    title: str = "", artist: str = "", lyrics: str | None = None, audio_path: Path,
+) -> InlineKeyboardMarkup:
+    """Quality-only keyboard for audios sent outside the downloader flow (music search)."""
+    token = create_token()
+    quality = await _probe_quality_label(audio_path)
+    await store_download_context(token, {
+        "kind": "audio", "chat_id": chat_id, "owner_id": owner_id,
+        "title": title, "artist": artist, "lyrics": lyrics[:3800] if lyrics else lyrics,
+        "quality": quality,
+        "expires": time.time() + _TTL,
+    })
+    return InlineKeyboardMarkup(inline_keyboard=_quality_rows(token, quality))
 
 
 async def _recognize(bot: Bot, file_id: str, file_size: int, token: str, settings: Settings) -> ShazamTrack | None:
@@ -136,6 +186,9 @@ async def handle_music_action(
     if ctx.get("owner_id") != query.from_user.id:
         await query.answer("این دکمه فقط برای کسیه که لینک رو فرستاده.", show_alert=True)
         return
+    if action == "qinfo":
+        await query.answer(f"🎧 کیفیت فعلی: {ctx.get('quality') or 'نامشخص'}", show_alert=True)
+        return
     media = message.audio if ctx["kind"] == "audio" else message.video
     file_id = media.file_id if media else ctx.get("file_id", "")
     file_size = (media.file_size or 0) if media else ctx.get("file_size", 0)
@@ -154,6 +207,47 @@ async def handle_music_action(
         if action == "song" and ctx["kind"] == "video" and not await check_daily_quota(session, query.from_user.id, query):
             return
         await query.answer("⏳ در حال آماده‌سازی…")
+        if action.startswith("q") and action != "qinfo":
+            kbps = int(action[1:])
+            if not await check_daily_quota(session, query.from_user.id, query):
+                return
+            title_q = str(ctx.get("title") or "")
+            artist_q = str(ctx.get("artist") or "")
+            settings.tmp_dir.mkdir(parents=True, exist_ok=True)
+            with tempfile.TemporaryDirectory(dir=settings.tmp_dir) as folder:
+                src = Path(folder) / "source_audio"
+                dst = Path(folder) / f"audio_{kbps}k.mp3"
+                await bot.download(file_id, destination=src)
+                cmd = ["-i", str(src), "-vn", "-c:a", "libmp3lame", "-b:a", f"{kbps}k"]
+                if title_q:
+                    cmd += ["-metadata", f"title={title_q}"]
+                if artist_q:
+                    cmd += ["-metadata", f"artist={artist_q}"]
+                cmd.append(str(dst))
+                await run_ffmpeg(cmd, timeout=300, settings=settings)
+                if ctx.get("lyrics"):
+                    try:
+                        embed_lyrics_to_mp3(dst, ctx["lyrics"])
+                    except Exception:  # noqa: BLE001 - lyrics embedding is best-effort
+                        pass
+                size_q = dst.stat().st_size
+                check_transfer_size(size_q)
+                if size_q > limit:
+                    raise ConversionError("حجم آهنگ بیشتر از سقف ارسال است.")
+                kb_q = await music_keyboard(
+                    message.chat.id, query.from_user.id, "audio",
+                    title=title_q, artist=artist_q, lyrics=ctx.get("lyrics") or "",
+                    audio_path=dst,
+                )
+                await bot.send_audio(
+                    audio=FSInputFile(dst),
+                    title=title_q[:64] or None,
+                    performer=artist_q[:64] or None,
+                    caption=f"{size_caption(size_q)}\n🎧 کیفیت: {kbps}kbps MP3",
+                    reply_markup=kb_q,
+                    **reply,
+                )
+            return
         if action == "song" and ctx["kind"] == "audio" and media:
             check_transfer_size(file_size)
             if file_size > limit:

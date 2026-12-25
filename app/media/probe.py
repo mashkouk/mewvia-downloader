@@ -26,6 +26,7 @@ class MediaInfo:
     has_alpha: bool
     has_audio: bool
     file_size: int
+    audio_bitrate: int = 0  # kbps, 0 when unknown
 
     @property
     def is_animated(self) -> bool:
@@ -122,6 +123,18 @@ async def probe(path: Path, *, timeout: float = 30.0) -> MediaInfo:  # noqa: ASY
             a in pix_fmt for a in ("alpha", "rgba", "yuva420p", "yuva422p", "yuva444p", "gbrap")
         )
 
+    audio_bitrate = 0
+    if audio_stream is not None:
+        try:
+            audio_bitrate = int(audio_stream.get("bit_rate") or 0) // 1000
+        except (TypeError, ValueError):
+            audio_bitrate = 0
+    if not audio_bitrate and format_info.get("bit_rate"):
+        try:
+            audio_bitrate = int(format_info["bit_rate"]) // 1000
+        except (TypeError, ValueError):
+            audio_bitrate = 0
+
     file_size = int(format_info.get("size", path.stat().st_size))  # noqa: ASYNC240
 
     return MediaInfo(
@@ -135,4 +148,5 @@ async def probe(path: Path, *, timeout: float = 30.0) -> MediaInfo:  # noqa: ASY
         has_alpha=has_alpha,
         has_audio=has_audio,
         file_size=file_size,
+        audio_bitrate=audio_bitrate,
     )
