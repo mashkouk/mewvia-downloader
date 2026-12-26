@@ -1,4 +1,4 @@
-"""Live Iranian-market prices (Toman) via TGJU + Wallex.
+"""Live Iranian-market prices (Toman) via TGJU + Wallex, with BaBazar fallback.
 
 Triggers in any chat when a message is just a currency name (e.g. «دلار» or
 «قیمت یورو چنده؟»), plus the ``/price [symbol]`` command.
@@ -31,6 +31,7 @@ _TGJU_CATEGORIES = (28070, 91818, 28068, 91820, 92055, 28076, 6811, 6808, 6805)
 _TTL_SECONDS = 60
 _tgju_cache: dict[str, Any] = {"at": 0.0, "items": {}}
 _wallex_cache: dict[str, Any] = {"at": 0.0, "items": {}}
+_babazar_cache: dict[str, Any] = {"at": 0.0, "items": {}}
 _samples: dict[str, list[tuple[float, float]]] = {}
 _klines_cache: dict[str, tuple[float, list[float]]] = {}
 _TAG_RE = re.compile(r"<[^>]+>")
@@ -152,6 +153,24 @@ _BANNERS_DIR = _BANNER.parent / "prices"
 _BASE_BANNER = _BANNER.parent / "price-base.jpg"
 _HISTORY_CACHE: dict[str, tuple[float, list[float]]] = {}
 _RENDER_CACHE: dict[str, tuple[float, bytes]] = {}
+
+# BaBazar (https://babazar.ir/api/markets) is used as a live fallback source
+# whenever TGJU's list-data API or Wallex fails. Its IRT prices are in Toman
+# and its USD prices are global quotes (e.g. XAUUSD). BaBazar has no free-market
+# USD/IRR symbol, so «دلار آزاد» still comes from TGJU (API or profile page).
+_BABAZAR_TO_KEY: dict[str, str] = {
+    "GOLD18": "geram18", "GOLD24": "geram24", "MESGHAL": "mesghal",
+    "EMAMI": "sekee", "BAHAR": "sekeb", "NIM": "nim", "ROB": "rob", "GERAMI": "gerami",
+    "SILVER999": "silver_999",
+    "XAUUSD": "ons", "XAGUSD": "silver", "XPTUSD": "platinum", "XPDUSD": "palladium",
+    "BRENTUSD": "energy-brent-oil", "WTIUSD": "energy-crude-oil", "NATGASUSD": "energy_natural_gas",
+    "COPPERUSD": "basemetal-london-copper", "ALUMINUMUSD": "basemetal-aluminum",
+    "ZINCUSD": "basemetal-zinc", "NICKELUSD": "basemetal-nickel",
+    "LEADUSD": "basemetal-lead", "TINUSD": "basemetal-tin",
+    "USDT": "USDT", "BTC": "BTC", "ETH": "ETH", "SOL": "SOL", "XRP": "XRP",
+    "DOGE": "DOGE", "BNB": "BNB", "TRX": "TRX", "ADA": "ADA", "LTC": "LTC",
+}
+_KEY_TO_BABAZAR: dict[str, str] = {v: k for k, v in _BABAZAR_TO_KEY.items()}
 
 
 def _normalize(text: str) -> str:
@@ -304,24 +323,43 @@ def _parse_tgju_rows(payload: Any) -> dict[str, dict[str, Any]]:
 
 
 async def _fetch_tgju_profile_price(session: aiohttp.ClientSession, slug: str) -> dict[str, Any] | None:
-    async with session.get(
-        f"https://www.tgju.org/profile/{slug}",
-        params={"_": int(time.time())},
-        headers={"User-Agent": "Mozilla/5.0"},
-    ) as response:
-        response.raise_for_status()
-        html = await response.text()
-    text = re.sub(r"\s+", " ", unescape(_TAG_RE.sub(" ", html)))
-    match = re.search(r"نرخ فعلی\s*:?\s*([0-9][0-9,]*)", text)
-    if not match:
-        return None
-    return {"name": _TGJU_DEFS.get(slug, (slug, "", []))[0], "price_rial": float(match.group(1).replace(",", ""))}
+    timeout = aiohttp.ClientTimeout(total=6, sock_connect=3, sock_read=3)
+    for attempt in range(2):
+        try:
+            async with session.get(
+                f"https://www.tgju.org/profile/{slug}",
+                params={"_": int(time.time())},
+                headers={"User-Agent": "Mozilla/5.0"},
+                timeout=timeout,
+            ) as response:
+                response.raise_for_status()
+                html = await response.text()
+            text = re.sub(r"\s+", " ", unescape(_TAG_RE.sub(" ", html)))
+            match = re.search(r"نرخ فعلی\s*:?\s*([0-9][0-9,]*)", text)
+            if not match:
+                return None
+            return {
+                "name": _TGJU_DEFS.get(slug, (slug, "", []))[0],
+                "price_rial": float(match.group(1).replace(",", "")),
+            }
+        except (aiohttp.ClientError, asyncio.TimeoutError):
+            if attempt:
+                raise
+    return None
 
 
 async def _fetch_tgju_items() -> dict[str, dict[str, Any]]:
-    timeout = aiohttp.ClientTimeout(total=20)
+    timeout = aiohttp.ClientTimeout(total=12, sock_connect=4, sock_read=6)
     items: dict[str, dict[str, Any]] = {}
     async with aiohttp.ClientSession(timeout=timeout) as session:
+        async def fetch_profile(slug: str) -> dict[str, Any] | None:
+            return await _fetch_tgju_profile_price(session, slug)
+
+        # The free-market USD profile is fast (~0.8s) and authoritative even
+        # when the list-data API is slow or CDN-cached; grab it first so
+        # «دلار آزاد» and global USD conversions never depend on category calls.
+        core = ["price_dollar_rl", "price_sar", "geram18", "sekee"]
+
         async def fetch_category(category: int) -> dict[str, dict[str, Any]]:
             async with session.get(
                 "https://api.tgju.org/v1/market/list-data",
@@ -329,20 +367,42 @@ async def _fetch_tgju_items() -> dict[str, dict[str, Any]]:
                 # (date falls back to a bare day); a changing query value
                 # bypasses it and returns the live tick.
                 params={"category_ids": category, "extra_data": 1, "lang": "fa", "start": 0, "length": 200, "_": int(time.time())},
+                timeout=aiohttp.ClientTimeout(total=5, sock_connect=2, sock_read=3),
             ) as response:
                 response.raise_for_status()
                 return _parse_tgju_rows(await response.json())
 
-        results = await asyncio.gather(
-            *(fetch_category(c) for c in _TGJU_CATEGORIES), return_exceptions=True,
+        core_results, cat_results = await asyncio.gather(
+            asyncio.gather(*(fetch_profile(s) for s in core), return_exceptions=True),
+            asyncio.wait_for(
+                asyncio.gather(*(fetch_category(c) for c in _TGJU_CATEGORIES), return_exceptions=True),
+                timeout=2.5,
+            ),
+            return_exceptions=True,
         )
-        for result in results:
-            if isinstance(result, dict):
-                items.update(result)
-        if "price_sar" not in items:
-            sar = await _fetch_tgju_profile_price(session, "price_sar")
-            if sar:
-                items["price_sar"] = sar
+        for slug, result in zip(core, core_results if isinstance(core_results, list) else []):
+            if isinstance(result, dict) and result:
+                items[slug] = result
+        if isinstance(cat_results, list):
+            for result in cat_results:
+                if isinstance(result, dict):
+                    items.update(result)
+        elif isinstance(cat_results, BaseException):
+            log.warning("tgju_categories_timeout", error=str(cat_results)[:120])
+
+        # Fill missing main items from their profile pages when categories failed.
+        extra_slugs = [
+            s for s in ("price_eur", "price_gbp", "price_aed", "geram24", "mesghal",
+                        "sekeb", "nim", "rob", "gerami", "ons", "silver")
+            if s not in items
+        ]
+        if extra_slugs:
+            extra_results = await asyncio.gather(
+                *(fetch_profile(s) for s in extra_slugs), return_exceptions=True,
+            )
+            for slug, result in zip(extra_slugs, extra_results):
+                if isinstance(result, dict) and result:
+                    items[slug] = result
     if not items:
         raise RuntimeError("empty TGJU response")
     return items
@@ -392,6 +452,100 @@ async def _get_wallex_items(*, force: bool = False) -> dict[str, dict[str, Any]]
     items = await _fetch_wallex_items()
     _wallex_cache.update(at=now, items=items)
     return items
+
+
+async def _fetch_babazar_items() -> dict[str, dict[str, Any]]:
+    """Fetch live prices from BaBazar's public JSON API (11 pages of 100)."""
+    timeout = aiohttp.ClientTimeout(total=20)
+    async with aiohttp.ClientSession(timeout=timeout, headers={"User-Agent": "Mozilla/5.0"}) as session:
+        async def fetch_page(page: int) -> list[dict[str, Any]]:
+            async with session.get(
+                "https://babazar.ir/api/markets",
+                params={"limit": 100, "page": page},
+                headers={"Cache-Control": "no-cache", "Pragma": "no-cache"},
+            ) as response:
+                response.raise_for_status()
+                payload = await response.json()
+            return payload.get("items") or []
+
+        results = await asyncio.gather(*(fetch_page(p) for p in range(1, 12)), return_exceptions=True)
+    items: dict[str, dict[str, Any]] = {}
+    for result in results:
+        if not isinstance(result, list):
+            continue
+        for row in result:
+            key = _BABAZAR_TO_KEY.get(str(row.get("symbol") or ""))
+            if not key or key in items:
+                continue
+            currency = str(row.get("currency") or "").upper()
+            price = _parse_number(row.get("price"))
+            if price is None or price <= 0:
+                continue
+            if currency in ("IRT", "TOMAN", "IRR"):
+                toman, usd = price, None
+            elif currency == "USD":
+                toman, usd = None, price
+            else:
+                continue
+            change = row.get("change24h")
+            items[key] = {
+                "symbol": row.get("symbol"),
+                "toman": toman,
+                "usd": usd,
+                "change24": float(change) if isinstance(change, (int, float)) else None,
+            }
+    if not items:
+        raise RuntimeError("empty BaBazar response")
+    return items
+
+
+async def _get_babazar_items(*, force: bool = False) -> dict[str, dict[str, Any]]:
+    now = time.monotonic()
+    if not force and _babazar_cache["items"] and now - float(_babazar_cache["at"]) < _TTL_SECONDS:
+        return dict(_babazar_cache["items"])
+    items = await _fetch_babazar_items()
+    _babazar_cache.update(at=now, items=items)
+    return items
+
+
+def _dollar_toman(tgju: dict[str, Any], babazar: dict[str, Any]) -> float:
+    rial = (tgju.get("price_dollar_rl") or {}).get("price_rial")
+    if rial:
+        return float(rial) / 10
+    usdt = (babazar.get("USDT") or {}).get("toman")
+    return float(usdt) if usdt else 0.0
+
+
+def _babazar_view(key: str, babazar: dict[str, Any], dollar_toman: float) -> dict[str, Any] | None:
+    raw = babazar.get(key)
+    if not raw:
+        return None
+    definition = _TGJU_DEFS.get(key) or _WALLEX_DEFS.get(key)
+    name, emoji = (definition[0], definition[1]) if definition else (str(raw.get("symbol") or key), "💱")
+    if raw.get("usd") is not None:
+        if not dollar_toman:
+            return None
+        toman = float(raw["usd"]) * dollar_toman
+        usd: float | None = float(raw["usd"])
+    elif raw.get("toman") is not None:
+        toman = float(raw["toman"])
+        usd = toman / dollar_toman if dollar_toman else None
+    else:
+        return None
+    view: dict[str, Any] = {
+        "key": key,
+        "name": name,
+        "emoji": emoji,
+        "toman": toman,
+        "rial": toman * 10,
+        "change24": raw.get("change24"),
+        "date": "",
+        "source": "با بازار",
+    }
+    if key in _GLOBAL_USD:
+        view["usd"] = usd
+        view["unit"] = _GLOBAL_USD[key][0]
+    return view
 
 
 def _item_view(key: str, tgju: dict[str, Any], wallex: dict[str, Any]) -> dict[str, Any] | None:
@@ -581,7 +735,7 @@ def _parse_history_closes(payload: Any) -> list[float]:
 
 async def _fetch_history(slug: str) -> list[float]:
     """Last 30 daily closes for a TGJU slug, oldest first."""
-    timeout = aiohttp.ClientTimeout(total=20)
+    timeout = aiohttp.ClientTimeout(total=8, sock_connect=4, sock_read=5)
     async with aiohttp.ClientSession(timeout=timeout) as session:
         async with session.get(
             f"https://api.tgju.org/v1/market/indicator/summary-table-data/{slug}",
@@ -904,6 +1058,8 @@ async def _wallex_klines(symbol: str) -> list[float]:
 async def _changes_for(key: str, view: dict[str, Any]) -> tuple[float | None, float | None]:
     """Return (24h %, 1h %) using the best source available for this item."""
     current = float(view["toman"])
+    if view.get("source") == "با بازار":
+        return view.get("change24"), _hourly_change(key, current)
     if key in _WALLEX_DEFS:
         change24 = view.get("change24")
         change1h = None
@@ -1016,10 +1172,15 @@ def _parse_binance_ticker(payload: Any, dollar_toman: float) -> dict[str, Any] |
     }
 
 
-async def _fetch_binance_ton() -> dict[str, Any] | None:
+async def _fetch_binance_ton(
+    tgju: dict[str, Any] | None = None, babazar: dict[str, Any] | None = None,
+) -> dict[str, Any] | None:
     """TON has no Wallex trades; take its USD price and convert at the free-market dollar rate."""
-    tgju = await _get_tgju_items()
-    dollar_toman = float((tgju.get("price_dollar_rl") or {}).get("price_rial") or 0) / 10
+    if tgju is None or babazar is None:
+        loaded_tgju, _wallex, loaded_babazar = await _load_sources()
+        tgju = loaded_tgju if tgju is None else tgju
+        babazar = loaded_babazar if babazar is None else babazar
+    dollar_toman = _dollar_toman(tgju, babazar)
     if not dollar_toman:
         return None
     timeout = aiohttp.ClientTimeout(total=15)
@@ -1046,26 +1207,52 @@ async def _fetch_binance_klines_closes(limit: int = 72) -> list[float]:
     return closes
 
 
+async def _load_sources(*, force: bool = False) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
+    """Fetch TGJU, Wallex and BaBazar in parallel; a failed source yields {}."""
+    results = await asyncio.gather(
+        _get_tgju_items(force=force),
+        _get_wallex_items(force=force),
+        _get_babazar_items(force=force),
+        return_exceptions=True,
+    )
+    sources: list[dict[str, Any]] = []
+    for name, result in zip(("tgju", "wallex", "babazar"), results):
+        if isinstance(result, BaseException):
+            log.warning("price_source_failed", source=name, error=str(result)[:200])
+            sources.append({})
+        else:
+            sources.append(result)
+    return sources[0], sources[1], sources[2]
+
+
 async def _resolve_view(key: str, *, force: bool = False) -> dict[str, Any] | None:
+    view: dict[str, Any] | None = None
     if key in _STEEL_DEFS:
         view = _steel_view(key, await _get_steel_items(force=force))
-    elif key in _TGJU_DEFS:
-        view = _item_view(key, await _get_tgju_items(force=force), {})
-    else:
-        view = _item_view(key, {}, await _get_wallex_items(force=force))
+    elif key in _TGJU_DEFS or key in _WALLEX_DEFS:
+        tgju, wallex, babazar = await _load_sources(force=force)
+        view = _item_view(key, tgju, wallex)
         if view is None and key == "TON":
-            raw = await _fetch_binance_ton()
+            raw = await _fetch_binance_ton(tgju, babazar)
             if raw:
                 view = _item_view(key, {}, {key: raw})
+        if view is None:
+            view = _babazar_view(key, babazar, _dollar_toman(tgju, babazar))
     if view is not None:
         _record_sample(key, float(view["toman"]))
     return view
 
 
 async def _main_views(*, force: bool = False) -> list[dict[str, Any]]:
-    tgju = await _get_tgju_items(force=force)
-    wallex = await _get_wallex_items(force=force)
-    return [v for k in _MAIN_KEYS if (v := _item_view(k, tgju, wallex))]
+    tgju, wallex, babazar = await _load_sources(force=force)
+    by_key = {v["key"]: v for k in _MAIN_KEYS if (v := _item_view(k, tgju, wallex))}
+    dollar = _dollar_toman(tgju, babazar)
+    for key in _MAIN_KEYS:
+        if key not in by_key and (view := _babazar_view(key, babazar, dollar)):
+            by_key[key] = view
+    if not by_key:
+        raise RuntimeError("all price sources failed")
+    return [by_key[k] for k in _MAIN_KEYS if k in by_key]
 
 
 class _CurrencyWordFilter(BaseFilter):
