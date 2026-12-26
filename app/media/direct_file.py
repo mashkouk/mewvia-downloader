@@ -116,7 +116,9 @@ async def _save_response(
         raise DirectFileError("فایل خالی است.")
     if response.headers.get("Content-Encoding", "identity").lower().strip() not in ("", "identity"):
         raise DirectFileError("سرور لینک فایل را با قالب انتقال پشتیبانی‌نشده فرستاد.")
-    if shutil.disk_usage(directory).free < DISK_RESERVE + (length if length is not None else limit):
+    # Without Content-Length, free space is enforced per chunk below;
+    # using `limit` here would reject unlimited mirrors upfront.
+    if shutil.disk_usage(directory).free < DISK_RESERVE + (length or 0):
         raise DirectFileError("فضای موقت سرور برای این فایل کافی نیست.")
     if admit is not None and length is not None:
         await admit(length)

@@ -11,7 +11,10 @@ from urllib.parse import urlsplit
 
 from app.config import Settings
 
-LIMITS = {"private": ("max_private_mb", 2000), "group": ("max_group_mb", 2000), "mirror": ("max_mirror_mb", 2000)}
+# Mirror cap defaults to 0 (unlimited, disk-space bound); an optional custom
+# cap can be set up to 1e9 MB so no artificial 2 GB ceiling remains.
+LIMITS = {"private": ("max_private_mb", 2000), "group": ("max_group_mb", 2000),
+          "mirror": ("max_mirror_mb", 1_000_000_000)}
 _MAX = {field: limit for field, limit in LIMITS.values()}
 _FILE = "runtime-settings.json"
 _MIRROR_URL = re.compile(r"https?://(?:\[[0-9A-Fa-f:]+\]|[A-Za-z0-9.-]+)(?::[0-9]{1,5})?/?")

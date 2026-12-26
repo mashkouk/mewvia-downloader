@@ -9,7 +9,7 @@ import pytest
 from aiohttp.test_utils import TestClient, TestServer
 from aiogram.types import Chat, Message
 
-from app.config import Settings
+from app.config import MIRROR_UNLIMITED, Settings
 from app.features import file_links as mirror
 from app.features.file_links import receive_file
 from app.file_links import TTL, create_app, prune
@@ -64,7 +64,7 @@ async def test_mirror_url_publishes_completed_file_with_blocklist(monkeypatch, t
                               reply=AsyncMock(return_value=SimpleNamespace(edit_text=edit)))
 
     async def download(url, stream, root, limit, *, blocked_ips, **kwargs):
-        assert limit == 2_000_000_000 and blocked_ips == ["8.8.8.8"]
+        assert limit == MIRROR_UNLIMITED and blocked_ips == ["8.8.8.8"]
         stream.write(b"zip")
         return "file.zip", 3
 
@@ -87,15 +87,32 @@ def test_prune_expires_published_token_starting_with_part(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_mirror_rejects_over_two_gigabytes_before_fetching():
+async def test_mirror_allows_over_two_gigabytes_from_telegram(monkeypatch, tmp_path):
+    publish = AsyncMock()
+    monkeypatch.setattr(mirror, "_publish", publish)
     settings = Settings(file_link_base_url="http://test.invalid:2526",
-                        telegram_api_url="http://127.0.0.1:8081", _env_file=None)
+                        telegram_api_url="http://127.0.0.1:8081", file_link_dir=tmp_path, _env_file=None)
+    message = SimpleNamespace(chat=SimpleNamespace(id=10, type="private"), video=None,
+                              document=SimpleNamespace(file_id="bigfile", file_size=3_000_000_000,
+                                                        file_name="big.zip"),
+                              reply=AsyncMock())
+    bot = SimpleNamespace(get_file=AsyncMock())
+    await receive_file(message, bot, settings)
+    message.reply.assert_not_awaited()
+    publish.assert_awaited_once()
+    assert publish.await_args.args[2] == 3_000_000_000
+
+
+@pytest.mark.asyncio
+async def test_mirror_custom_cap_still_enforced():
+    settings = Settings(file_link_base_url="http://test.invalid:2526",
+                        telegram_api_url="http://127.0.0.1:8081", max_mirror_mb=100, _env_file=None)
     message = SimpleNamespace(chat=SimpleNamespace(id=10, type="private"), video=None,
                               document=SimpleNamespace(file_size=2_000_000_001), reply=AsyncMock())
     bot = SimpleNamespace(get_file=AsyncMock())
     await receive_file(message, bot, settings)
     bot.get_file.assert_not_awaited()
-    assert "۲ گیگابایت" in message.reply.await_args.args[0]
+    assert "سقف مجاز" in message.reply.await_args.args[0]
 
 
 @pytest.mark.asyncio

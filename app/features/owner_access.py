@@ -34,12 +34,13 @@ def button(text: str, data: str) -> InlineKeyboardButton:
 
 def settings_panel(settings: Settings):
     mirror = html.quote(settings.file_link_base_url) if settings.file_link_base_url else "غیرفعال"
+    mirror_cap = "نامحدود (فقط فضای دیسک)" if not settings.max_mirror_mb else human_bytes(settings.mirror_limit)
     return (
         "<b>⚙️ تنظیمات مالک</b>\n\n"
         f"سقف ارسال پی‌وی: <b>{human_bytes(upload_limit(settings, 1))}</b>\n"
         f"سقف ارسال گروه: <b>{human_bytes(upload_limit(settings, -1))}</b>\n"
-        f"سقف میرور لینک: <b>{human_bytes(settings.mirror_limit)}</b>\n"
-        f"سقف میرور فایل تلگرام: <b>{human_bytes(min(settings.mirror_limit, settings.download_limit))}</b>\n"
+        f"سقف میرور لینک: <b>{mirror_cap}</b>\n"
+        f"سقف میرور فایل تلگرام: <b>{mirror_cap}</b>\n"
         f"نشانی میرور: {mirror}\n\n"
         "برای عوض کردن هر تنظیم، دکمه‌ش رو بزن.",
         InlineKeyboardMarkup(inline_keyboard=[
@@ -92,7 +93,9 @@ async def show_cap(query: CallbackQuery, settings: Settings, state: FSMContext) 
     rows = [picks[i:i + 3] for i in range(0, len(picks), 3)]
     rows += [[button("پیش‌فرض", f"access:pick:{key}:0"), button("مقدار دلخواه", f"access:input:{key}")],
              [button("‹ تنظیمات مالک", "access:settings")]]
-    text = f"<b>سقف {_CAP_LABELS[key]}</b>\nیه مقدار انتخاب کن. سقف واقعی تلگرام همچنان اعمال می‌شه."
+    note = ("میرور مستقیم روی سرور ذخیره می‌شه؛ محدودیت ۲ گیگ تلگرام اینجا اعمال نمی‌شه و فقط فضای آزاد دیسک مهمه."
+            if key == "mirror" else "سقف واقعی تلگرام همچنان اعمال می‌شه.")
+    text = f"<b>سقف {_CAP_LABELS[key]}</b>\nیه مقدار انتخاب کن. {note}"
     await edit_rich(query.message, text_blocks(text), text, markup=InlineKeyboardMarkup(inline_keyboard=rows))
 
 
@@ -123,6 +126,9 @@ async def ask_setting(query: CallbackQuery, settings: Settings, state: FSMContex
     await state.clear()
     if key == "url":
         prompt = "آدرس میرور\nروی همین پیام ریپلای کن و فقط آدرس رو بفرست؛ مثل https://files.example.com"
+    elif key == "mirror":
+        prompt = ("سقف میرور\nروی همین پیام ریپلای کن و فقط یه عدد بفرست (MB؛ صفر یعنی نامحدود، "
+                  "فقط محدود به فضای دیسک سرور).")
     else:
         ceiling = fa_digits(str(LIMITS[key][1]))
         prompt = f"سقف {_CAP_LABELS[key]}\nروی همین پیام ریپلای کن و فقط یه عدد از ۰ تا {ceiling} بفرست (MB؛ صفر یعنی پیش‌فرض)."
@@ -145,7 +151,8 @@ async def receive_setting(message: Message, settings: Settings, state: FSMContex
             save_runtime_settings(settings, file_link_base_url=value)
         else:
             digits = fa_to_en_digits(value)
-            if not re.fullmatch(r"[0-9]{1,4}", digits):
+            max_digits = 10 if key == "mirror" else 4
+            if not re.fullmatch(rf"[0-9]{{1,{max_digits}}}", digits):
                 raise ValueError
             save_runtime_settings(settings, **{LIMITS[key][0]: int(digits)})
     except ValueError:
@@ -170,13 +177,16 @@ async def change_settings(message: Message, command: CommandObject, settings: Se
     try:
         if command.command == "limits":
             fields = fa_to_en_digits(args).split()
-            if len(fields) != 3 or any(not re.fullmatch(r"[0-9]{1,4}", n) for n in fields):
+            if (len(fields) != 3
+                    or any(not re.fullmatch(r"[0-9]{1,4}", n) for n in fields[:2])
+                    or not re.fullmatch(r"[0-9]{1,10}", fields[2])):
                 raise ValueError
             save_runtime_settings(settings, **{key: int(n) for (key, _), n in zip(LIMITS.values(), fields, strict=True)})
         else:
             save_runtime_settings(settings, file_link_base_url=args)
     except ValueError:
-        error = ("سقف‌ها باید به‌ترتیب پی‌وی ۰ تا ۲۰۰۰، گروه ۰ تا ۲۰۰۰ و میرور ۰ تا ۲۰۰۰ MB باشن."
+        error = ("سقف‌ها باید به‌ترتیب پی‌وی ۰ تا ۲۰۰۰، گروه ۰ تا ۲۰۰۰ و میرور ۰ تا ۱۰۰۰۰۰۰۰۰۰ MB "
+                 "(۰ = نامحدود) باشن."
                  if command.command == "limits" else "میرور باید فعال باشه و نشانی HTTP(S) بدون مسیر یا اطلاعات ورود باشه.")
         await message.answer(error)
         return

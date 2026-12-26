@@ -34,8 +34,6 @@ router = Router(name="file_links")
 router.message.filter(F.chat.type == ChatType.PRIVATE)
 log = get_logger(__name__)
 _active: dict[int, int] = {}
-_FILE_LIMIT = 2_000_000_000
-_CAPACITY = 6_000_000_000
 _RESERVE = 512 * 1024 * 1024
 _choices: OrderedDict[str, tuple[float, Message, str]] = OrderedDict()
 _published_by: OrderedDict[str, tuple[float, int]] = OrderedDict()
@@ -255,7 +253,8 @@ async def receive_file(message: Message, bot: Bot, settings: Settings) -> None:
     attachment = message.document or message.video
     if attachment is None:
         return
-    limit = min(settings.mirror_limit, settings.download_limit)
+    # Mirroring saves directly to server disk: no Telegram 2 GB ceiling.
+    limit = settings.mirror_limit
     size = attachment.file_size
     log.info("file_link_receive", chat=message.chat.id, size=size, name=getattr(attachment, "file_name", None),
              kind="video" if message.video else "document")
@@ -263,11 +262,10 @@ async def receive_file(message: Message, bot: Bot, settings: Settings) -> None:
         await message.reply("⚠️ <b>حجم فایل مشخص نیست</b>\n📎 تلگرام حجم معتبری اعلام نکرد؛ فایل را دوباره بفرست.")
         return
     if size > limit:
-        limit_label = "۲ گیگابایت" if limit == _FILE_LIMIT else human_bytes(limit)
         await message.reply(
             "⚠️ <b>فایل خیلی بزرگ است</b>\n"
             f"📦 حجم: <code>{human_bytes(size)}</code>\n"
-            f"🚧 سقف مجاز: <code>{limit_label}</code>"
+            f"🚧 سقف مجاز: <code>{human_bytes(limit)}</code>"
         )
         return
 
@@ -347,8 +345,8 @@ async def mirror_url(message: Message, url: str, settings: Settings) -> None:
     async def fetch(target: Path, status):
         async def admit(size: int) -> None:
             await admit_transfer(size)
-            if size > SMALL_FILE_LIMIT and _active[message.chat.id] != limit:
-                _reserve_mirror(message.chat.id, settings.file_link_dir, limit)
+            if size > SMALL_FILE_LIMIT:
+                _reserve_mirror(message.chat.id, settings.file_link_dir, size)
 
         with target.open("xb") as stream:
             async with TransferProgress(status, "⬇️ دانلود برای میرور", name=url.rsplit("/", 1)[-1][:80]) as progress:
@@ -363,13 +361,9 @@ async def mirror_url(message: Message, url: str, settings: Settings) -> None:
 
 
 def _reserve_mirror(user: int, root: Path, size: int) -> None:
-    stored = 0
-    for path in root.iterdir():
-        if TOKEN.fullmatch(path.name):
-            with suppress(FileNotFoundError):
-                stored += path.stat().st_size
-    pending = sum(_active.values()) - _active[user] + size
-    if stored + pending > _CAPACITY or shutil.disk_usage(root).free < pending + _RESERVE:
+    # Mirroring is bounded only by actual free disk space, not a fixed cap.
+    pending = sum(_active.values()) - _active.get(user, 0) + size
+    if shutil.disk_usage(root).free < pending + _RESERVE:
         raise InvalidFile("فضای موقت پره؛ چند دقیقه بعد دوباره امتحان کن.")
     _active[user] = size
 

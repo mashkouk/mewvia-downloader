@@ -15,6 +15,9 @@ from sqlalchemy import URL
 PUBLIC_API_DOWNLOAD_LIMIT = 20 * 1024 * 1024
 PUBLIC_API_UPLOAD_LIMIT = 50 * 1024 * 1024
 LOCAL_API_FILE_LIMIT = 2_000_000_000
+# Mirroring saves straight to server disk; Telegram's 2 GB ceiling does not
+# apply. 0 (default) means unlimited, bounded only by actual free disk space.
+MIRROR_UNLIMITED = 10**18
 TRANSFER_TIMEOUT_LIMIT = 3_600
 
 
@@ -49,7 +52,7 @@ class Settings(BaseSettings):
     file_link_dir: Path = Path("/var/spool/mewvia-file-links")
     max_private_mb: int = Field(default=0, ge=0, le=2000)
     max_group_mb: int = Field(default=0, ge=0, le=2000)
-    max_mirror_mb: int = Field(default=0, ge=0, le=2000)
+    max_mirror_mb: int = Field(default=0, ge=0)
     premium_emoji_enabled: bool = False
 
     @field_validator("media_download_timeout", "direct_download_timeout", "direct_upload_timeout")
@@ -105,7 +108,7 @@ class Settings(BaseSettings):
 
     @property
     def mirror_limit(self) -> int:
-        return (self.max_mirror_mb or 2000) * 1_000_000
+        return self.max_mirror_mb * 1_000_000 if self.max_mirror_mb else MIRROR_UNLIMITED
 
     def is_admin(self, user_id: int | None) -> bool:
         return user_id is not None and user_id in self.admin_ids
