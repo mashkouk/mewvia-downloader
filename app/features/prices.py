@@ -32,6 +32,7 @@ _TTL_SECONDS = 60
 _tgju_cache: dict[str, Any] = {"at": 0.0, "items": {}}
 _wallex_cache: dict[str, Any] = {"at": 0.0, "items": {}}
 _babazar_cache: dict[str, Any] = {"at": 0.0, "items": {}}
+_sources_healthy: bool = True
 _samples: dict[str, list[tuple[float, float]]] = {}
 _klines_cache: dict[str, tuple[float, list[float]]] = {}
 _TAG_RE = re.compile(r"<[^>]+>")
@@ -1209,6 +1210,7 @@ async def _fetch_binance_klines_closes(limit: int = 72) -> list[float]:
 
 async def _load_sources(*, force: bool = False) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
     """Fetch TGJU, Wallex and BaBazar in parallel; a failed source yields {}."""
+    global _sources_healthy
     results = await asyncio.gather(
         _get_tgju_items(force=force),
         _get_wallex_items(force=force),
@@ -1216,10 +1218,12 @@ async def _load_sources(*, force: bool = False) -> tuple[dict[str, Any], dict[st
         return_exceptions=True,
     )
     sources: list[dict[str, Any]] = []
+    _sources_healthy = True
     for name, result in zip(("tgju", "wallex", "babazar"), results):
         if isinstance(result, BaseException):
             log.warning("price_source_failed", source=name, error=str(result)[:200])
             sources.append({})
+            _sources_healthy = False
         else:
             sources.append(result)
     return sources[0], sources[1], sources[2]
@@ -1238,6 +1242,8 @@ async def _resolve_view(key: str, *, force: bool = False) -> dict[str, Any] | No
                 view = _item_view(key, {}, {key: raw})
         if view is None:
             view = _babazar_view(key, babazar, _dollar_toman(tgju, babazar))
+        if view is None and not _sources_healthy:
+            raise RuntimeError("price sources unavailable")
     if view is not None:
         _record_sample(key, float(view["toman"]))
     return view
