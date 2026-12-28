@@ -54,8 +54,8 @@ def test_format_single_tgju_in_toman() -> None:
     text = prices.format_single(view)
 
     assert "دلار" in text
-    assert "۲۸۹٬۵۰۰ تومان" in text
-    assert "۲٬۸۹۵٬۰۰۰ ریال" in text
+    assert "289,500 تومان" in text
+    assert "2,895,000 ریال" in text
     assert "TGJU" in text
 
 
@@ -69,7 +69,7 @@ async def test_currency_word_handler_replies_with_toman_price(monkeypatch) -> No
     await prices.currency_word(message)
 
     text = message.reply_photo.await_args.kwargs["caption"]
-    assert "۲۸۹٬۵۰۰ تومان" in text
+    assert "289,500 تومان" in text
 
 
 @pytest.mark.asyncio
@@ -82,7 +82,7 @@ async def test_price_command_single_and_list(monkeypatch) -> None:
     single = SimpleNamespace(reply=AsyncMock(), reply_photo=AsyncMock())
     await prices.price_command(single, SimpleNamespace(args="btc"))
     assert "بیت‌کوین" in single.reply_photo.await_args.kwargs["caption"]
-    assert "تغییر ۲۴ ساعته" in single.reply_photo.await_args.kwargs["caption"]
+    assert "تغییر 24 ساعته" in single.reply_photo.await_args.kwargs["caption"]
     assert "تغییر ساعتی" in single.reply_photo.await_args.kwargs["caption"]
     assert "تومان" in single.reply_photo.await_args.kwargs["caption"]
 
@@ -162,8 +162,8 @@ def test_render_live_photo_returns_jpeg() -> None:
 def test_format_single_shows_24h_before_hourly() -> None:
     view = prices._item_view("price_dollar_rl", TGJU_ROWS, {})
     text = prices.format_single(view, -0.2, 0.05)
-    assert text.index("تغییر ۲۴ ساعته") < text.index("تغییر ساعتی")
-    assert "-۰.۲۰" in text and "+۰.۰۵" in text
+    assert text.index("تغییر 24 ساعته") < text.index("تغییر ساعتی")
+    assert "-0.20" in text and "+0.05" in text
     assert "🟢 بیشترین امروز" in text and "🔴 کمترین امروز" in text
 
 
@@ -200,8 +200,8 @@ def test_format_amount_single_calculates_total() -> None:
     view = prices._item_view("price_dollar_rl", TGJU_ROWS, {})
     text = prices.format_amount_single(view, 100.0, -0.2, None)
 
-    assert "۲۸٬۹۵۰٬۰۰۰ تومان" in text
-    assert "۲۸۹٬۵۰۰٬۰۰۰ ریال" in text
+    assert "28,950,000 تومان" in text
+    assert "289,500,000 ریال" in text
     assert "🧮" in text
 
 
@@ -214,7 +214,7 @@ async def test_amount_word_handler_replies_with_total(monkeypatch) -> None:
     await prices.currency_word(message)
 
     caption = message.reply_photo.await_args.kwargs["caption"]
-    assert "۲۸٬۹۵۰٬۰۰۰ تومان" in caption
+    assert "28,950,000 تومان" in caption
 
 
 def test_render_usdt_photo_uses_fallback_glyph_font() -> None:

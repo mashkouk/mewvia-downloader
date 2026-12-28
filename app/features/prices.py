@@ -22,7 +22,7 @@ from aiogram.filters import BaseFilter, Command, CommandObject
 from aiogram.types import BufferedInputFile, CallbackQuery, FSInputFile, InlineKeyboardButton, InlineKeyboardMarkup, InputMediaPhoto, Message
 
 from app.core.logging import get_logger
-from app.core.units import fa_digits
+from app.core.units import fa_to_en_digits
 
 log = get_logger(__name__)
 router = Router(name="prices")
@@ -273,23 +273,31 @@ def _is_bare_price_request(text: str) -> bool:
     return core in ("", "قیمت", "نرخ")
 
 
-def _fa_usd(value: float) -> str:
-    return fa_digits(f"{value:,.2f}").replace(",", "٬")
+# All numeric values in the currency section use ASCII digits and standard
+# , / . separators; Persian text labels stay untouched.
+def _num(value: float) -> str:
+    return f"{float(value):,.0f}"
 
 
-def _fa_amount(value: float) -> str:
-    if float(value).is_integer():
-        return _fa_number(value)
-    return fa_digits(f"{value:,f}".rstrip("0").rstrip(".")).replace(".", "٫")
+def _usd(value: float) -> str:
+    return f"{float(value):,.2f}"
 
 
-def _fa_number(value: float) -> str:
-    return fa_digits(f"{value:,.0f}").replace(",", "٬")
+def _amount(value: float) -> str:
+    value = float(value)
+    if value.is_integer():
+        return _num(value)
+    return f"{value:,f}".rstrip("0").rstrip(".")
 
 
 def _pct_text(change: float) -> str:
     icon = "📈" if change >= 0 else "📉"
-    return f"{icon} <b>{fa_digits(f'{change:+.2f}')}\u200e٪</b>"
+    return f"{icon} <b>{float(change):+.2f}%</b>"
+
+
+def _en_text(text: str) -> str:
+    """Keep every number in price replies ASCII, including labels and dates."""
+    return fa_to_en_digits(text).replace("٬", ",").replace("٫", ".").replace("٪", "%")
 
 
 def _strip_tags(value: Any) -> str:
@@ -610,11 +618,11 @@ def format_single(
     lines = [
         f"{view['emoji']} <b>{view['name']}</b>",
         "",
-        f"💰 قیمت: <code>{_fa_number(view['toman'])} تومان</code>",
-        f"🏷️ معادل ریالی: <code>{_fa_number(view['rial'])} ریال</code>",
+        f"💰 قیمت: <code>{_num(view['toman'])} تومان</code>",
+        f"🏷️ معادل ریالی: <code>{_num(view['rial'])} ریال</code>",
     ]
     if view.get("usd"):
-        lines.append(f"🌍 قیمت دلاری: <code>${_fa_usd(view['usd'])}</code> {view.get('unit', '')}".rstrip())
+        lines.append(f"🌍 قیمت دلاری: <code>${_usd(view['usd'])}</code> {view.get('unit', '')}".rstrip())
     change24 = change24 if change24 is not None else view.get("change24")
     if change24 is not None:
         lines.append("")
@@ -622,27 +630,27 @@ def format_single(
     if change1h is not None:
         lines.append(f"🕐 تغییر ساعتی: {_pct_text(change1h)}")
     if view.get("high_toman"):
-        lines.append(f"🟢 بیشترین امروز: <code>{_fa_number(view['high_toman'])} تومان</code>")
+        lines.append(f"🟢 بیشترین امروز: <code>{_num(view['high_toman'])} تومان</code>")
     if view.get("low_toman"):
-        lines.append(f"🔴 کمترین امروز: <code>{_fa_number(view['low_toman'])} تومان</code>")
+        lines.append(f"🔴 کمترین امروز: <code>{_num(view['low_toman'])} تومان</code>")
     if view.get("date"):
-        lines.append(f"🕒 آخرین نرخ ثبت‌شده: <code>{view['date']}</code>")
+        lines.append(f"🕒 آخرین نرخ ثبت‌شده: <code>{fa_to_en_digits(str(view['date']))}</code>")
     lines.append(f"📡 منبع: {view['source']}")
-    return "\n".join(lines)
+    return _en_text("\n".join(lines))
 
 
 def format_amount_single(
     view: dict[str, Any], amount: float, change24: float | None = None, change1h: float | None = None,
 ) -> str:
     lines = [
-        f"{view['emoji']} <b>{view['name']}</b> × <code>{_fa_amount(amount)}</code>",
+        f"{view['emoji']} <b>{view['name']}</b> × <code>{_amount(amount)}</code>",
         "",
-        f"💰 قیمت واحد: <code>{_fa_number(view['toman'])} تومان</code>",
-        f"🧮 ارزش {_fa_amount(amount)} {view['name']}: <code>{_fa_number(amount * float(view['toman']))} تومان</code>",
-        f"🏷️ معادل ریالی: <code>{_fa_number(amount * float(view['rial']))} ریال</code>",
+        f"💰 قیمت واحد: <code>{_num(view['toman'])} تومان</code>",
+        f"🧮 ارزش {_amount(amount)} {view['name']}: <code>{_num(amount * float(view['toman']))} تومان</code>",
+        f"🏷️ معادل ریالی: <code>{_num(amount * float(view['rial']))} ریال</code>",
     ]
     if view.get("usd"):
-        lines.append(f"🌍 قیمت دلاری واحد: <code>${_fa_usd(view['usd'])}</code> {view.get('unit', '')}".rstrip())
+        lines.append(f"🌍 قیمت دلاری واحد: <code>${_usd(view['usd'])}</code> {view.get('unit', '')}".rstrip())
     change24 = change24 if change24 is not None else view.get("change24")
     if change24 is not None:
         lines.append("")
@@ -650,21 +658,21 @@ def format_amount_single(
     if change1h is not None:
         lines.append(f"🕐 تغییر ساعتی: {_pct_text(change1h)}")
     if view.get("high_toman"):
-        lines.append(f"🟢 بیشترین امروز: <code>{_fa_number(view['high_toman'])} تومان</code>")
+        lines.append(f"🟢 بیشترین امروز: <code>{_num(view['high_toman'])} تومان</code>")
     if view.get("low_toman"):
-        lines.append(f"🔴 کمترین امروز: <code>{_fa_number(view['low_toman'])} تومان</code>")
+        lines.append(f"🔴 کمترین امروز: <code>{_num(view['low_toman'])} تومان</code>")
     if view.get("date"):
-        lines.append(f"🕒 آخرین نرخ ثبت‌شده: <code>{view['date']}</code>")
+        lines.append(f"🕒 آخرین نرخ ثبت‌شده: <code>{fa_to_en_digits(str(view['date']))}</code>")
     lines.append(f"📡 منبع: {view['source']}")
-    return "\n".join(lines)
+    return _en_text("\n".join(lines))
 
 
 def format_main_list(views: list[dict[str, Any]]) -> str:
     lines = ["💰 <b>قیمت‌های بازار ایران</b>", ""]
     for view in views:
-        lines.append(f"{view['emoji']} {view['name']}: <code>{_fa_number(view['toman'])} تومان</code>")
+        lines.append(f"{view['emoji']} {view['name']}: <code>{_num(view['toman'])} تومان</code>")
     lines += ["", "💡 برای هر ارز کافی است فقط اسمش را بنویسی؛ مثل «دلار»."]
-    return "\n".join(lines)
+    return _en_text("\n".join(lines))
 
 
 _CRYPTO_HISTORY_SLUGS = {
