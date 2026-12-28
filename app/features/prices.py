@@ -300,6 +300,11 @@ def _en_text(text: str) -> str:
     return fa_to_en_digits(text).replace("٬", ",").replace("٫", ".").replace("٪", "%")
 
 
+def _bold_text(text: str) -> str:
+    """Bold the whole price reply without nesting <b> tags."""
+    return f"<b>{text.replace('<b>', '').replace('</b>', '')}</b>"
+
+
 def _strip_tags(value: Any) -> str:
     return unescape(_TAG_RE.sub("", str(value or ""))).strip()
 
@@ -636,7 +641,7 @@ def format_single(
     if view.get("date"):
         lines.append(f"🕒 آخرین نرخ ثبت‌شده: <code>{fa_to_en_digits(str(view['date']))}</code>")
     lines.append(f"📡 منبع: {view['source']}")
-    return _en_text("\n".join(lines))
+    return _bold_text(_en_text("\n".join(lines)))
 
 
 def format_amount_single(
@@ -664,7 +669,7 @@ def format_amount_single(
     if view.get("date"):
         lines.append(f"🕒 آخرین نرخ ثبت‌شده: <code>{fa_to_en_digits(str(view['date']))}</code>")
     lines.append(f"📡 منبع: {view['source']}")
-    return _en_text("\n".join(lines))
+    return _bold_text(_en_text("\n".join(lines)))
 
 
 def format_main_list(views: list[dict[str, Any]]) -> str:
@@ -672,7 +677,7 @@ def format_main_list(views: list[dict[str, Any]]) -> str:
     for view in views:
         lines.append(f"{view['emoji']} {view['name']}: <code>{_num(view['toman'])} تومان</code>")
     lines += ["", "💡 برای هر ارز کافی است فقط اسمش را بنویسی؛ مثل «دلار»."]
-    return _en_text("\n".join(lines))
+    return _bold_text(_en_text("\n".join(lines)))
 
 
 _CRYPTO_HISTORY_SLUGS = {
