@@ -27,6 +27,80 @@ class DirectFileError(Exception):
     """A problem that can be shown to the user without exposing URLs."""
 
 
+_GOFILE_HOSTS = ("gofile.io", "gofile.com")
+_GOFILE_PATH_RE = re.compile(r"^/d/([A-Za-z0-9_-]+)/?$")
+
+
+def gofile_code(url: str) -> str | None:
+    """Return the share code for a gofile.io/d/<code> link, else None."""
+    try:
+        parsed = URL(url)
+    except (ValueError, TypeError):
+        return None
+    host = (parsed.raw_host or "").rstrip(".").lower()
+    if host.startswith("www."):
+        host = host[4:]
+    if host not in _GOFILE_HOSTS:
+        return None
+    m = _GOFILE_PATH_RE.match(parsed.path or "")
+    return m.group(1) if m else None
+
+
+async def resolve_gofile_url(url: str, *, timeout: float = 30) -> str:
+    """Resolve a gofile.io/d/<code> share link to its direct download URL.
+
+    Reuses gallery-dl's gofile extractor (yt-dlp no longer supports GoFile).
+    Single-file shares return the file URL; a folder share with exactly one
+    file returns that file. Anything else raises DirectFileError with a
+    user-facing Persian message (URLs are never echoed back).
+    """
+    code = gofile_code(url)
+    if code is None:
+        return url
+    try:
+        items = await asyncio.to_thread(_gofile_items_sync, url)
+    except DirectFileError:
+        raise
+    except Exception as exc:  # noqa: BLE001
+        raise DirectFileError(
+            "لینک GoFile رو نتونستم باز کنم؛ مطمئن شو لینک سالمه و چیزی ازش کم نشده."
+        ) from exc
+    files = [it for it in items if isinstance(it, dict) and it.get("link")]
+    if not files:
+        raise DirectFileError("توی این لینک GoFile فایلی پیدا نکردم؛ لینک رو چک کن.")
+    if len(files) > 1:
+        raise DirectFileError(
+            f"این لینک GoFile چند تا فایل داره ({len(files)} تا)؛ بات فقط تک‌فایلی رو میاره. "
+            "لینک مستقیم تک‌فایل رو بفرست."
+        )
+    link = str(files[0]["link"]).strip()
+    if not link.startswith(("https://", "http://")):
+        raise DirectFileError("لینک دانلود GoFile معتبر نبود.")
+    return link
+
+
+def _gofile_items_sync(url: str) -> list[dict]:
+    """gallery_dl gofile extractor: folder yields (2, '', folder_dict).
+
+    Single-file shares are just a folder with one child, so one extractor
+    covers both cases.
+    """
+    from gallery_dl.extractor.gofile import GofileFolderExtractor
+
+    extractor = GofileFolderExtractor.from_url(url)
+    if extractor is None:
+        raise DirectFileError("لینک GoFile رو نتونستم باز کنم.")
+    first = next(iter(extractor))
+    folder = first[2] if isinstance(first, tuple) and len(first) > 2 else None
+    if isinstance(folder, dict):
+        children = folder.get("children") or {}
+        items = [v for v in children.values() if isinstance(v, dict)]
+        return items
+    if isinstance(first, dict):
+        return [first]
+    return []
+
+
 def _check_ip(value: str, blocked_ips: Collection[str]) -> None:
     address = ipaddress.ip_address(value)
     if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped:

@@ -160,6 +160,31 @@ async def test_three_active_fifo_one_request_per_user():
     assert q.active == {2, 4, 6}
 
 
+@pytest.mark.asyncio
+async def test_gofile_share_resolves_to_direct_url(monkeypatch):
+    monkeypatch.setattr(
+        direct_file, "_gofile_items_sync",
+        lambda url: [{"link": "https://store1.gofile.io/download/web/abc/file.zip", "name": "file.zip"}],
+    )
+    assert await direct_file.resolve_gofile_url("https://gofile.io/d/abc123") == \
+        "https://store1.gofile.io/download/web/abc/file.zip"
+    assert relay.is_bare_file_url("https://gofile.io/d/abc123")
+    assert await direct_file.resolve_gofile_url("https://example.org/file.zip") == "https://example.org/file.zip"
+
+
+@pytest.mark.asyncio
+async def test_gofile_multi_file_folder_rejected(monkeypatch):
+    monkeypatch.setattr(
+        direct_file, "_gofile_items_sync",
+        lambda url: [
+            {"link": "https://store1.gofile.io/download/web/a/x.zip"},
+            {"link": "https://store1.gofile.io/download/web/b/y.zip"},
+        ],
+    )
+    with pytest.raises(direct_file.DirectFileError, match="چند تا فایل"):
+        await direct_file.resolve_gofile_url("https://gofile.io/d/multi1")
+
+
 @pytest.mark.parametrize("url", ["file:///tmp/test", "http://localhost/file", "http://127.0.0.1/file", "http://192.168.1.5/file"])
 def test_private_or_non_http_destinations_refused(url):
     with pytest.raises(direct_file.DirectFileError):

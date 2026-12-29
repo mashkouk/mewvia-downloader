@@ -25,7 +25,7 @@ from app.config import Settings
 from app.core.logging import get_logger
 from app.core.errors import ConversionError
 from app.core.units import fa_digits, human_bytes
-from app.media.direct_file import CHUNK_SIZE, DirectFileError, download_direct_file
+from app.media.direct_file import CHUNK_SIZE, DirectFileError, download_direct_file, gofile_code, resolve_gofile_url
 from app.media.user_transfer import (GroupFileSizeError, admit_transfer, check_transfer_size, notify_queue,
                                      track_transfer, transfer_phase, transfer_scope, transfers, transfer_status, upload_limit)
 from app.ui.progress import render_activity_bar
@@ -45,6 +45,8 @@ _FILE_SUFFIXES = (".zip", ".rar", ".7z", ".tar", ".gz", ".xz", ".bz2", ".iso", "
 
 
 def is_bare_file_url(url: str) -> bool:
+    if gofile_code(url) is not None:
+        return True
     try:
         return urlsplit(url).path.lower().endswith(_FILE_SUFFIXES)
     except ValueError:
@@ -244,8 +246,9 @@ async def transfer_file(message: Message, url: str, bot: Bot, settings: Settings
                         check_transfer_size(total if total is not None else done)
                         progress.update(done, total)
 
+                    direct_url = await resolve_gofile_url(url)
                     filename, size = await download_direct_file(
-                        url, file, settings.tmp_dir, limit,
+                        direct_url, file, settings.tmp_dir, limit,
                         blocked_ips=settings.leech_blocked_ips,
                         timeout=settings.direct_download_timeout,
                         progress=on_progress,

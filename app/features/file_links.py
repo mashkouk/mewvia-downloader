@@ -2,6 +2,7 @@
 
 import asyncio
 import errno
+from html import escape
 import os
 import shutil
 from collections import OrderedDict
@@ -26,7 +27,7 @@ from app.core.logging import get_logger
 from app.core.units import human_bytes
 from app.file_links import TOKEN
 from app.features.direct_transfer import transfer_file
-from app.media.direct_file import DirectFileError, download_direct_file
+from app.media.direct_file import DirectFileError, download_direct_file, resolve_gofile_url
 from app.media.user_transfer import SMALL_FILE_LIMIT, admit_transfer, notify_queue, track_transfer, transfer_scope
 from app.ui.transfer_progress import TransferProgress
 
@@ -341,6 +342,11 @@ async def mirror_url(message: Message, url: str, settings: Settings) -> None:
         return
 
     limit = settings.mirror_limit
+    try:
+        url = await resolve_gofile_url(url)
+    except DirectFileError as exc:
+        await message.reply(escape(str(exc)))
+        return
 
     async def fetch(target: Path, status):
         async def admit(size: int) -> None:
