@@ -301,8 +301,14 @@ def _en_text(text: str) -> str:
 
 
 def _bold_text(text: str) -> str:
-    """Bold the whole price reply without nesting <b> tags."""
-    return f"<b>{text.replace('<b>', '').replace('</b>', '')}</b>"
+    """Bold the whole price reply without nesting <b> tags.
+
+    Inline <code> is stripped first: Telegram renders <code> monospace and
+    does not visually bold it inside <b>, so numbers would look unbolded.
+    """
+    inner = text.replace('<b>', '').replace('</b>', '')
+    inner = inner.replace('<code>', '').replace('</code>', '')
+    return f"<b>{inner}</b>"
 
 
 def _strip_tags(value: Any) -> str:
