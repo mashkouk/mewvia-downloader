@@ -112,10 +112,14 @@ async def test_transfer_status_uses_real_bytes_and_waits_for_confirmation():
     assert "نامشخص" not in status.render(4)
     assert "مانده" in status.render(4)
     status.update(2048, 2048)
-    assert "تأیید" in status.render(4)
+    assert "آپلود روی سرور تلگرام" in status.render(4)
     assert "مرحله ۲" in status.render(4)
-    assert "۱۰۰٪" in status.render(4)
-    assert "■■■■■■■■■■■■" in status.render(4)
+    # Stage 2 starts at 0% and climbs with the Bot API -> Telegram socket
+    # counters; once the sampler reports bytes the bar fills like stage 1.
+    assert "۰٪" in status.render(4)
+    status._stage2_done = 1024
+    status._stage2_started = 0.0
+    assert "۵۰٪" in status.render(4)
     assert "▱▰▰" not in status.render(4)
     assert "مانده" not in status.render(4)
 
