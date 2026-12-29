@@ -114,9 +114,9 @@ async def test_transfer_status_uses_real_bytes_and_waits_for_confirmation():
     status.update(2048, 2048)
     assert "تأیید" in status.render(4)
     assert "مرحله ۲" in status.render(4)
-    assert "٪" not in status.render(4)
-    assert "▱▰▰" in status.render(4)
-    assert status.render(4) != status.render(7)
+    assert "۱۰۰٪" in status.render(4)
+    assert "■■■■■■■■■■■■" in status.render(4)
+    assert "▱▰▰" not in status.render(4)
     assert "مانده" not in status.render(4)
 
 

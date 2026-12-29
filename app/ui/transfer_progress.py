@@ -63,7 +63,7 @@ class TransferProgress:
         done, total = self._counts
         timing = f"زمان: <code>{fa_digits(human_duration(elapsed))}</code>"
         if self.upload and total is not None and done >= total:
-            lines.append(f"<code>{render_activity_bar(int(elapsed // 3))}</code>")
+            lines.append(f"<code>{render_progress_bar(100)}</code>")
             lines.append("مرحله ۲ از ۲ · در انتظار تأیید تلگرام")
             lines.append(f"حجم: <code>{human_bytes(total)}</code>")
             lines.append(timing)
