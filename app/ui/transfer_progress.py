@@ -3,6 +3,7 @@
 import asyncio
 import re
 import subprocess
+import time
 from collections.abc import Awaitable, Callable
 from contextvars import ContextVar
 from html import escape
@@ -93,18 +94,23 @@ class TransferProgress:
         status_board.update(self._key, done, total)
 
     def _stage2_snapshot(self) -> int | None:
-        """Bytes uploaded to Telegram DCs since this transfer entered stage 2."""
+        """Bytes uploaded to Telegram DCs since this transfer entered stage 2.
+
+        Runs in a worker thread (via asyncio.to_thread), so it must not touch
+        asyncio: timestamps use time.monotonic() and render() derives the
+        stage-2 elapsed from the same clock without needing a running loop.
+        """
         current = telegram_upload_bytes()
         if not current:
             return None
         if self._stage2_base is None:
             self._stage2_base = current
-            self._stage2_started = asyncio.get_running_loop().time()
+            self._stage2_started = time.monotonic()
             return 0
         delta = current - self._stage2_base
         if delta < 0:  # sockets churned; re-baseline instead of going backwards
             self._stage2_base = current
-            self._stage2_started = asyncio.get_running_loop().time()
+            self._stage2_started = time.monotonic()
             return 0
         if delta > self._stage2_done:
             self._stage2_done = delta
@@ -121,7 +127,7 @@ class TransferProgress:
             # Stage 2 is the live upload from the local Bot API to Telegram's
             # servers: show its real byte progress like a download.
             uploaded = self._stage2_done
-            s2_elapsed = max(0.0, asyncio.get_running_loop().time() - self._stage2_started) \
+            s2_elapsed = max(0.0, time.monotonic() - self._stage2_started) \
                 if self._stage2_base is not None else 0.0
             pct = min(100, uploaded * 100 // total) if total else 100
             lines.append(f"<code>{render_progress_bar(pct)}</code>")
@@ -169,7 +175,11 @@ class TransferProgress:
                 await asyncio.sleep(delay)
             delay = 3.0
             if self.upload and self._counts[1] is not None and self._counts[0] >= self._counts[1]:
-                await asyncio.to_thread(self._stage2_snapshot)
+                try:
+                    await asyncio.to_thread(self._stage2_snapshot)
+                except Exception as exc:  # noqa: BLE001 - never kill the ticker
+                    log.warning("stage2_snapshot_failed", error_type=type(exc).__name__,
+                                error=str(exc)[:200])
             if self.sample is not None:
                 try:
                     self.update(await asyncio.to_thread(self.sample), None)

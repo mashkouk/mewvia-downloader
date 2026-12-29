@@ -125,6 +125,23 @@ async def test_transfer_status_uses_real_bytes_and_waits_for_confirmation():
 
 
 @pytest.mark.asyncio
+async def test_stage2_snapshot_runs_in_worker_thread(monkeypatch):
+    """Regression: _stage2_snapshot runs via asyncio.to_thread; it must not
+    call asyncio.get_running_loop() (no running loop in worker threads)."""
+    from app.ui import transfer_progress
+
+    status = TransferProgress(None, "ارسال", upload=True)
+    status.update(2048, 2048)
+    monkeypatch.setattr(transfer_progress, "telegram_upload_bytes", lambda: 5_000_000)
+    first = await asyncio.to_thread(status._stage2_snapshot)
+    assert first == 0
+    monkeypatch.setattr(transfer_progress, "telegram_upload_bytes", lambda: 6_000_000)
+    second = await asyncio.to_thread(status._stage2_snapshot)
+    assert second == 1_000_000
+    assert "۱۰۰٪" in status.render(4)  # delta (1 MB) exceeds the 2 KB total
+
+
+@pytest.mark.asyncio
 async def test_media_hook_updates_progress_from_download_thread(monkeypatch):
     from app.media.downloader import _build_ytdlp_opts
 
