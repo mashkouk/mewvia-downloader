@@ -342,8 +342,9 @@ async def mirror_url(message: Message, url: str, settings: Settings) -> None:
         return
 
     limit = settings.mirror_limit
+    file_headers: dict[str, str] = {}
     try:
-        url = await resolve_gofile_url(url)
+        url, file_headers = await resolve_gofile_url(url)
     except DirectFileError as exc:
         await message.reply(escape(str(exc)))
         return
@@ -361,6 +362,7 @@ async def mirror_url(message: Message, url: str, settings: Settings) -> None:
                     blocked_ips=settings.leech_blocked_ips, timeout=settings.direct_download_timeout,
                     progress=progress.update,
                     admit=admit,
+                    headers=file_headers,
                 )
 
     await _publish(message, settings, limit, settings.direct_download_timeout, fetch, remote=True)

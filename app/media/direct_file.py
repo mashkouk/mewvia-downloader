@@ -46,40 +46,33 @@ def gofile_code(url: str) -> str | None:
     return m.group(1) if m else None
 
 
-async def resolve_gofile_url(url: str, *, timeout: float = 30) -> str:
-    """Resolve a gofile.io/d/<code> share link to its direct download URL.
+async def resolve_gofile_url(url: str) -> tuple[str, dict[str, str]]:
+    """Resolve a gofile.io/d/<code> share link to (download URL, headers).
 
     Reuses gallery-dl's gofile extractor (yt-dlp no longer supports GoFile).
-    Single-file shares return the file URL; a folder share with exactly one
-    file returns that file. Anything else raises DirectFileError with a
-    user-facing Persian message (URLs are never echoed back).
+    The store download URL is bound to the temporary account session the
+    extractor creates: without its accountToken cookie and User-Agent the
+    store answers 302 back to the share page instead of the file. Single-
+    file shares return the file URL; a folder share with exactly one file
+    returns that file. Non-GoFile URLs pass through with no extra headers.
     """
     code = gofile_code(url)
     if code is None:
-        return url
+        return url, {}
     try:
-        items = await asyncio.to_thread(_gofile_items_sync, url)
+        link, headers = await asyncio.to_thread(_gofile_resolve_sync, url)
     except DirectFileError:
         raise
     except Exception as exc:  # noqa: BLE001
         raise DirectFileError(
             "لینک GoFile رو نتونستم باز کنم؛ مطمئن شو لینک سالمه و چیزی ازش کم نشده."
         ) from exc
-    files = [it for it in items if isinstance(it, dict) and it.get("link")]
-    if not files:
-        raise DirectFileError("توی این لینک GoFile فایلی پیدا نکردم؛ لینک رو چک کن.")
-    if len(files) > 1:
-        raise DirectFileError(
-            f"این لینک GoFile چند تا فایل داره ({len(files)} تا)؛ بات فقط تک‌فایلی رو میاره. "
-            "لینک مستقیم تک‌فایل رو بفرست."
-        )
-    link = str(files[0]["link"]).strip()
     if not link.startswith(("https://", "http://")):
         raise DirectFileError("لینک دانلود GoFile معتبر نبود.")
-    return link
+    return link, headers
 
 
-def _gofile_items_sync(url: str) -> list[dict]:
+def _gofile_resolve_sync(url: str) -> tuple[str, dict[str, str]]:
     """gallery_dl gofile extractor: folder yields (2, '', folder_dict).
 
     Single-file shares are just a folder with one child, so one extractor
@@ -90,15 +83,25 @@ def _gofile_items_sync(url: str) -> list[dict]:
     extractor = GofileFolderExtractor.from_url(url)
     if extractor is None:
         raise DirectFileError("لینک GoFile رو نتونستم باز کنم.")
-    first = next(iter(extractor))
-    folder = first[2] if isinstance(first, tuple) and len(first) > 2 else None
-    if isinstance(folder, dict):
-        children = folder.get("children") or {}
-        items = [v for v in children.values() if isinstance(v, dict)]
-        return items
-    if isinstance(first, dict):
-        return [first]
-    return []
+    messages = list(extractor)
+    files = [m[2] for m in messages if isinstance(m, tuple) and len(m) > 2
+             and isinstance(m[2], dict) and m[2].get("link")]
+    if not files:
+        raise DirectFileError("توی این لینک GoFile فایلی پیدا نکردم؛ لینک رو چک کن.")
+    if len(files) > 1:
+        raise DirectFileError(
+            f"این لینک GoFile چند تا فایل داره ({len(files)} تا)؛ بات فقط تک‌فایلی رو میاره. "
+            "لینک مستقیم تک‌فایل رو بفرست."
+        )
+    link = str(files[0]["link"]).strip()
+    cookies = extractor.cookies.get_dict()
+    headers: dict[str, str] = {}
+    ua = extractor.session.headers.get("User-Agent")
+    if ua:
+        headers["User-Agent"] = ua
+    if cookies:
+        headers["Cookie"] = "; ".join(f"{k}={v}" for k, v in cookies.items())
+    return link, headers
 
 
 def _check_ip(value: str, blocked_ips: Collection[str]) -> None:
@@ -224,14 +227,18 @@ async def download_direct_file(
     blocked_ips: Collection[str] = (), timeout: float = 1200,
     progress: Callable[[int, int | None], None] | None = None,
     admit: Callable[[int], Awaitable[None]] | None = None,
+    headers: Mapping[str, str] | None = None,
 ) -> tuple[str, int]:
     current = _public_url(url, blocked_ips)
     connector = aiohttp.TCPConnector(resolver=PublicResolver(blocked_ips), use_dns_cache=False)
+    merged = {"Accept-Encoding": "identity", "User-Agent": "TelegramDownloader/1.0"}
+    if headers:
+        merged.update(headers)
     async with aiohttp.ClientSession(
         connector=connector,
         timeout=aiohttp.ClientTimeout(total=timeout, sock_connect=15, sock_read=60),
         auto_decompress=False, trust_env=False, cookie_jar=aiohttp.DummyCookieJar(),
-        headers={"Accept-Encoding": "identity", "User-Agent": "TelegramDownloader/1.0"},
+        headers=merged,
     ) as client:
         async with asyncio.timeout(timeout):
             for hop in range(MAX_REDIRECTS + 1):

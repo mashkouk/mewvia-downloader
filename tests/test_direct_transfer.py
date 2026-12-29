@@ -163,24 +163,26 @@ async def test_three_active_fifo_one_request_per_user():
 @pytest.mark.asyncio
 async def test_gofile_share_resolves_to_direct_url(monkeypatch):
     monkeypatch.setattr(
-        direct_file, "_gofile_items_sync",
-        lambda url: [{"link": "https://store1.gofile.io/download/web/abc/file.zip", "name": "file.zip"}],
+        direct_file, "_gofile_resolve_sync",
+        lambda url: (
+            "https://store1.gofile.io/download/web/abc/file.zip",
+            {"User-Agent": "UA", "Cookie": "accountToken=xyz"},
+        ),
     )
-    assert await direct_file.resolve_gofile_url("https://gofile.io/d/abc123") == \
-        "https://store1.gofile.io/download/web/abc/file.zip"
+    link, headers = await direct_file.resolve_gofile_url("https://gofile.io/d/abc123")
+    assert link == "https://store1.gofile.io/download/web/abc/file.zip"
+    assert headers == {"User-Agent": "UA", "Cookie": "accountToken=xyz"}
     assert relay.is_bare_file_url("https://gofile.io/d/abc123")
-    assert await direct_file.resolve_gofile_url("https://example.org/file.zip") == "https://example.org/file.zip"
+    assert await direct_file.resolve_gofile_url("https://example.org/file.zip") == \
+        ("https://example.org/file.zip", {})
 
 
 @pytest.mark.asyncio
 async def test_gofile_multi_file_folder_rejected(monkeypatch):
-    monkeypatch.setattr(
-        direct_file, "_gofile_items_sync",
-        lambda url: [
-            {"link": "https://store1.gofile.io/download/web/a/x.zip"},
-            {"link": "https://store1.gofile.io/download/web/b/y.zip"},
-        ],
-    )
+    def two_files(url):
+        raise direct_file.DirectFileError("این لینک GoFile چند تا فایل داره (۲ تا)؛ بات فقط تک‌فایلی رو میاره. لینک مستقیم تک‌فایل رو بفرست.")
+
+    monkeypatch.setattr(direct_file, "_gofile_resolve_sync", two_files)
     with pytest.raises(direct_file.DirectFileError, match="چند تا فایل"):
         await direct_file.resolve_gofile_url("https://gofile.io/d/multi1")
 
@@ -225,7 +227,7 @@ async def test_upload_retries_reuse_file_and_finally_close(monkeypatch, tmp_path
     attempts = []
     captured = []
 
-    async def fetch(url, file, folder, limit, *, blocked_ips, timeout, progress, admit):
+    async def fetch(url, file, folder, limit, *, blocked_ips, timeout, progress, admit, headers=None):
         assert timeout == settings.direct_download_timeout
         captured.append(file)
         file.write(b"image data")

@@ -246,13 +246,14 @@ async def transfer_file(message: Message, url: str, bot: Bot, settings: Settings
                         check_transfer_size(total if total is not None else done)
                         progress.update(done, total)
 
-                    direct_url = await resolve_gofile_url(url)
+                    direct_url, file_headers = await resolve_gofile_url(url)
                     filename, size = await download_direct_file(
                         direct_url, file, settings.tmp_dir, limit,
                         blocked_ips=settings.leech_blocked_ips,
                         timeout=settings.direct_download_timeout,
                         progress=on_progress,
                         admit=admit_transfer,
+                        headers=file_headers,
                     )
                 await admit_transfer(size)
                 transfer_phase("در حال ارسال")
